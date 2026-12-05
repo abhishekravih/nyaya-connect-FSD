@@ -15,24 +15,32 @@ Flow:
   4. Translates explanation back to native language if needed, preserving citations.
   5. Queries Person 2's SQL database for top 3 verified lawyers in that exact category,
      sorted by transparent fee affordability. Truthful schema without fabricated data.
-  6. Returns a single unified JSON payload to Person 1's UI in <3 seconds.
+  6. Returns a single unified JSON payload to the frontend UI.
 """
 
 import os
-import re
 import time
 import logging
 from typing import List, Optional, Dict, Any
-import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
-from backend.database import get_lawyers_by_category_db
-from backend.routers.voice_bridge import (
-    stage_3_translate_to_english,
-    stage_4_translate_to_vernacular,
-    validate_language_code,
-    SUPPORTED_LANGUAGES
-)
+
+try:
+    from database import get_lawyers_by_category_db
+    from routers.voice_bridge import (
+        call_rag_ask,
+        stage_3_translate_to_english,
+        stage_4_translate_to_vernacular,
+        SUPPORTED_LANGUAGES,
+    )
+except ImportError:
+    from backend.database import get_lawyers_by_category_db
+    from backend.routers.voice_bridge import (
+        call_rag_ask,
+        stage_3_translate_to_english,
+        stage_4_translate_to_vernacular,
+        SUPPORTED_LANGUAGES,
+    )
 
 logger = logging.getLogger("nyayaconnect.orchestrator")
 
@@ -42,14 +50,17 @@ RAG_SERVICE_URL = os.getenv("RAG_SERVICE_URL", "http://rag_service:8001/api/v1")
 RAG_LOCAL_URL = os.getenv("RAG_LOCAL_URL", "http://127.0.0.1:8001/api/v1")
 
 class LegalAssistRequest(BaseModel):
-    query: str = Field(..., min_length=3, description="Legal question submitted by user")
+    query: str = Field(..., min_length=2, description="Legal question submitted by user")
     source_language: Optional[str] = Field("en-IN", description="Language of inquiry (e.g. kn-IN, hi-IN, en-IN)")
     user_location: Optional[str] = Field("Bengaluru, Karnataka", description="User city/state")
+    chat_history: Optional[List[Dict[str, Any]]] = Field(default_factory=list, description="Prior chat turns")
 
 class ConstitutionalArticle(BaseModel):
     article_number: str
+    part: Optional[str] = ""
     title: str
     relevance_summary: str
+    exact_quote: Optional[str] = ""
 
 class LawyerRecommendation(BaseModel):
     id: int
@@ -73,6 +84,12 @@ class LegalAssistResponse(BaseModel):
     explanation: str
     constitutional_articles: List[ConstitutionalArticle]
     recommended_lawyers: List[LawyerRecommendation]
+    urgency_level: str = "Low"
+    consult_lawyer_immediately: bool = False
+    suggested_action: str = ""
+    disclaimer: str = ""
+    prompt_injection_detected: bool = False
+    is_out_of_scope: bool = False
     response_time_ms: float
 
 def resolve_case_category(rag_category: Optional[str]) -> str:
@@ -90,38 +107,52 @@ def resolve_case_category(rag_category: Optional[str]) -> str:
         detail=f"Upstream RAG service returned invalid or missing legal category: '{rag_category}'. Expected Civil, Consumer, or Criminal."
     )
 
-async def query_rag_service(query_text: str) -> Dict[str, Any]:
-    """Calls Person 3's RAG service POST /api/v1/rag/ask with fallback error reporting."""
-    target_urls = [
-        f"{RAG_SERVICE_URL}/rag/ask",
-        f"{RAG_LOCAL_URL}/rag/ask",
-        "http://localhost:8001/api/v1/rag/ask"
-    ]
-    last_error = None
-    for url in target_urls:
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                res = await client.post(url, json={"query": query_text})
-                if res.status_code == 200:
-                    return res.json()
-                last_error = f"HTTP {res.status_code}: {res.text}"
-        except Exception as e:
-            last_error = str(e)
-            continue
+async def query_rag_service(
+    query_text: str, chat_history: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, Any]:
+    """Calls Person 3's RAG service POST /api/v1/rag/ask using unified timeout & no retry on 4xx/5xx."""
+    return await call_rag_ask(query_text, chat_history=chat_history)
 
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=f"RAG engine unavailable at {RAG_SERVICE_URL}. Error: {last_error}"
-    )
+def _extract_articles_from_rag(rag_data: Dict[str, Any]) -> List[ConstitutionalArticle]:
+    """Builds unified ConstitutionalArticle models preserving exact_quote & part alongside legacy keys."""
+    rich_list = rag_data.get("cited_articles") or []
+    legacy_list = rag_data.get("articles") or []
+    out: List[ConstitutionalArticle] = []
+    if rich_list:
+        for idx, item in enumerate(rich_list):
+            art = item.get("article") or item.get("article_number") or "Legal Provision"
+            part = item.get("part") or ""
+            quote = item.get("exact_quote") or item.get("excerpt") or item.get("relevance_summary") or ""
+            legacy_title = legacy_list[idx].get("title") if idx < len(legacy_list) else ""
+            out.append(ConstitutionalArticle(
+                article_number=art,
+                part=part,
+                title=item.get("title") or legacy_title or part or art,
+                relevance_summary=quote or f"Grounded provision under {art}",
+                exact_quote=quote,
+            ))
+        return out
+
+    for item in legacy_list:
+        art = item.get("article_number") or item.get("article") or "Legal Provision"
+        quote = item.get("exact_quote") or item.get("relevance_summary") or ""
+        out.append(ConstitutionalArticle(
+            article_number=art,
+            part=item.get("part") or "",
+            title=item.get("title") or art,
+            relevance_summary=quote,
+            exact_quote=quote,
+        ))
+    return out
 
 @router.post("/legal-assist", response_model=LegalAssistResponse, summary="Composite Ask -> Classify -> Recommend Flow")
 async def orchestrate_legal_assist(request: LegalAssistRequest):
     """
     Unified composite endpoint called by frontend.
     1. Validates and translates regional language queries before RAG lookup.
-    2. Retrieves Constitutional advice & category classification.
+    2. Forwards multi-turn chat_history to RAG engine (25s budget) & preserves citations/urgency.
     3. Translates explanation back to native language preserving legal citations.
-    4. Connects classified category to verified affordable lawyers in <3s.
+    4. Connects classified category to verified affordable lawyers in SQL database.
     """
     start_time = time.time()
 
@@ -143,12 +174,12 @@ async def orchestrate_legal_assist(request: LegalAssistRequest):
     if not lang_code.startswith("en"):
         english_query = await stage_3_translate_to_english(request.query, lang_code)
 
-    # 2. Query RAG microservice with English query
-    rag_data = await query_rag_service(english_query)
+    # 2. Query RAG microservice with English query + conversation history
+    rag_data = await query_rag_service(english_query, chat_history=request.chat_history)
     raw_category = rag_data.get("recommended_case_category")
     category = resolve_case_category(raw_category)
-    articles = [ConstitutionalArticle(**a) for a in rag_data.get("articles", [])]
-    raw_explanation = rag_data.get("explanation") or rag_data.get("answer") or ""
+    articles = _extract_articles_from_rag(rag_data)
+    raw_explanation = rag_data.get("answer") or rag_data.get("explanation") or ""
 
     # 3. Translate explanation back to native language if non-English
     final_explanation = raw_explanation
@@ -177,5 +208,11 @@ async def orchestrate_legal_assist(request: LegalAssistRequest):
         explanation=final_explanation,
         constitutional_articles=articles,
         recommended_lawyers=lawyer_models,
+        urgency_level=rag_data.get("urgency_level") or "Low",
+        consult_lawyer_immediately=bool(rag_data.get("consult_lawyer_immediately")),
+        suggested_action=rag_data.get("suggested_action") or "",
+        disclaimer=rag_data.get("disclaimer") or "",
+        prompt_injection_detected=bool(rag_data.get("prompt_injection_detected")),
+        is_out_of_scope=bool(rag_data.get("is_out_of_scope")),
         response_time_ms=elapsed
     )

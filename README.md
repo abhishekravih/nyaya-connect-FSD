@@ -120,7 +120,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 # 2. Run RAG Service
 cd ../rag_service
 pip install -r requirements.txt
-uvicorn main:main --host 0.0.0.0 --port 8001 --reload
+uvicorn main:app --host 0.0.0.0 --port 8001 --reload
 
 # 3. Run Frontend
 cd ../frontend

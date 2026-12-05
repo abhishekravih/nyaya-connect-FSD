@@ -36,14 +36,18 @@ services:
       - "${RAG_PORT:-8001}:8001"
     env_file:
       - .env
+    environment:
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - CORPUS_VERSION=${CORPUS_VERSION:-2026-04-v1}
     volumes:
       - "./rag_service/chroma_db:/app/chroma_db"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8001/health/ready"]
       interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
 
   backend:
     build:
@@ -64,6 +68,7 @@ services:
       - DB_HOST=db
       - DB_PORT=3306
       - DB_PASSWORD=${DB_PASSWORD}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in .env}
       - RAG_SERVICE_URL=http://rag_service:8001/api/v1
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
@@ -78,6 +83,7 @@ services:
       dockerfile: Dockerfile
       args:
         - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000/api/v1}
+        - NEXT_PUBLIC_RAG_API_URL=${NEXT_PUBLIC_RAG_API_URL:-http://localhost:8001}
         - NEXT_PUBLIC_USE_MOCKS=${NEXT_PUBLIC_USE_MOCKS:-false}
     container_name: nyayaconnect_frontend
     restart: unless-stopped
@@ -90,6 +96,7 @@ services:
       - .env
     environment:
       - PORT=3000
+      - NEXT_PUBLIC_RAG_API_URL=${NEXT_PUBLIC_RAG_API_URL:-http://localhost:8001}
 
 volumes:
   db_data:

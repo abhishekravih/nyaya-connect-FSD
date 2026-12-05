@@ -14,9 +14,10 @@ Set environment variables in `.env.local`:
 ```env
 NEXT_PUBLIC_USE_MOCKS=true
 NEXT_PUBLIC_API_BASE_URL=https://your-api.example
+NEXT_PUBLIC_RAG_API_URL=http://localhost:8001
 ```
 
-`NEXT_PUBLIC_USE_MOCKS=true` (the default unless explicitly set to `false`) uses local JSON fixtures and simulated latency. The demo does not need a backend. `NEXT_PUBLIC_API_BASE_URL` is required when mocks are disabled. The browser stores demo bookings in localStorage under `nyayaconnect-bookings-v1`; clearing that key resets the demo. Voice recording requires a secure browser context and microphone permission.
+`NEXT_PUBLIC_USE_MOCKS=true` (the default unless explicitly set to `false`) uses local JSON fixtures for the lawyer directory and bookings. Setting `NEXT_PUBLIC_RAG_API_URL` (e.g. `http://localhost:8001`) connects the AI chatbot directly to the live `rag_service` (`POST /api/v1/rag/ask` and `GET /api/v1/rag/health`). `NEXT_PUBLIC_API_BASE_URL` is required when `NEXT_PUBLIC_USE_MOCKS=false`. The browser stores demo bookings in localStorage under `nyayaconnect-bookings-v1`; clearing that key resets the demo. Voice recording requires a secure browser context and microphone permission.
 
 ## Folder structure
 

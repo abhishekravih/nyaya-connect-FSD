@@ -1,6 +1,6 @@
 """
-NyayaConnect: Official Comprehensive Evaluation Runner (Reviewer 10/10 Architecture)
-Evaluates 120-query Gold Benchmark with Dev/Test Splits:
+NyayaConnect: Official Comprehensive Evaluation Runner
+Evaluates Gold Benchmark with Dev/Test Splits:
 - Overall Recall@5 & MRR
 - Implicit-Only Queries (No article/section named)
 - Sub-domain breakdowns: Constitution vs. Statutes (BNSS, BNS, CPA, RTI, Precedents)
@@ -40,15 +40,19 @@ def load_gold_data() -> List[Dict[str, Any]]:
 
 def run_evaluation():
     print("=" * 75)
-    print("🇮🇳 NyayaConnect: Comprehensive 120-Benchmark Evaluation Suite")
+    print("🇮🇳 NyayaConnect: Comprehensive Legal RAG Benchmark Evaluation Suite")
     print(f"Loading benchmark dataset from: {GOLD_PATH}")
     print("=" * 75)
 
     dataset = load_gold_data()
     print(f"Loaded {len(dataset)} evaluation questions.")
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    run_mode = "Gemini Live API" if (api_key and api_key != "YOUR_GEMINI_API_KEY_HERE") else "Offline Fallback"
+    from rag_chain import _get_groq_key, _get_gemini_key
+    run_mode = (
+        "Groq Live API"
+        if _get_groq_key()
+        else ("Gemini Live API" if _get_gemini_key() else "Offline Fallback")
+    )
     print(f"Execution Mode: {run_mode}\n")
 
     # Tracking metrics
@@ -56,6 +60,7 @@ def run_evaluation():
         "overall": {"total": 0, "hits_at_5": 0, "rr": []},
         "implicit": {"total": 0, "hits_at_5": 0, "rr": []},
         "constitution": {"total": 0, "hits_at_5": 0, "rr": []},
+        "constitution_only": {"total": 0, "hits_at_5": 0, "rr": []},
         "statutes": {"total": 0, "hits_at_5": 0, "rr": []},
         "dev": {"total": 0, "hits_at_5": 0, "rr": []},
         "test": {"total": 0, "hits_at_5": 0, "rr": []},
@@ -70,7 +75,8 @@ def run_evaluation():
     citations_stats = {
         "surviving_checked": 0,
         "valid_surviving": 0,
-        "dropped_by_verifier": 0
+        "dropped_by_verifier": 0,
+        "prose_refs_removed": 0,
     }
 
     category_stats = {
@@ -110,8 +116,15 @@ def run_evaluation():
 
         # Evaluate Retrieval Recall@5 & MRR
         if gold_provs and not is_oos:
-            is_statute = any(any(st in gp.lower() for st in ["bnss", "bns", "cpa", "rti", "basu", "maneka", "puttaswamy", "arnesh", "lalita", "shreya", "vishaka", "navtej"]) for gp in gold_provs)
-            is_constitution = any(("article" in gp.lower() or "schedule" in gp.lower() or "preamble" in gp.lower()) for gp in gold_provs)
+            statute_tokens = ["bnss", "bns", "cpa", "rti", "basu", "maneka", "puttaswamy", "arnesh", "lalita", "shreya", "vishaka", "navtej"]
+            is_statute = any(
+                any(re.search(rf"\b{re.escape(st)}\b", gp, re.I) for st in statute_tokens)
+                for gp in gold_provs
+            )
+            is_constitution = any(
+                re.search(r"\b(article|schedule|preamble)\b", gp, re.I)
+                for gp in gold_provs
+            )
             
             # Check hit in top 5 using exact matches_ref logic
             hit = False
@@ -152,6 +165,11 @@ def run_evaluation():
                 if hit: stats["constitution"]["hits_at_5"] += 1
                 stats["constitution"]["rr"].append(recip_rank)
 
+            if is_constitution and not is_statute:
+                stats["constitution_only"]["total"] += 1
+                if hit: stats["constitution_only"]["hits_at_5"] += 1
+                stats["constitution_only"]["rr"].append(recip_rank)
+
             # Rewriter follow-up hit rate
             if has_turns:
                 rewriter_stats["follow_ups_total"] += 1
@@ -188,6 +206,7 @@ def run_evaluation():
         if not is_oos:
             dropped_count = getattr(resp, "dropped_citations_count", 0)
             citations_stats["dropped_by_verifier"] += dropped_count
+            citations_stats["prose_refs_removed"] += getattr(resp, "unverified_prose_refs_removed", 0)
 
             # Check all surviving citations strictly against retrieved context
             norm_ctx = normalize_text(" ".join([d.get("text", "") for d in retrieved_docs]))
@@ -218,8 +237,8 @@ def run_evaluation():
         progress = f"[{i+1:03d}/{len(dataset)}]"
         prov_preview = gold_provs[0] if gold_provs else ("OOS-NearMiss" if is_near_miss else "OOS")
         print(f" {progress} Split: {split.upper():<4} | Cat: {resp.recommended_case_category:<8} | Gold: {prov_preview:<20} | {q[:45]}...")
-        if run_mode == "Gemini Live API":
-            time.sleep(0.5)
+        if run_mode in ("Gemini Live API", "Groq Live API"):
+            time.sleep(0.25)
 
     elapsed = round(time.time() - start_time, 2)
 
@@ -232,6 +251,7 @@ def run_evaluation():
     rec_overall, mrr_overall = calc_rec_mrr(stats["overall"])
     rec_implicit, mrr_implicit = calc_rec_mrr(stats["implicit"])
     rec_const, mrr_const = calc_rec_mrr(stats["constitution"])
+    rec_const_only, mrr_const_only = calc_rec_mrr(stats["constitution_only"])
     rec_stat, mrr_stat = calc_rec_mrr(stats["statutes"])
     rec_dev, mrr_dev = calc_rec_mrr(stats["dev"])
     rec_test, mrr_test = calc_rec_mrr(stats["test"])
@@ -250,18 +270,18 @@ def run_evaluation():
     rewriter_acc = round(rewriter_stats["follow_ups_hit"] / rewriter_stats["follow_ups_total"], 4) if rewriter_stats["follow_ups_total"] else 0.0
 
     print("\n" + "=" * 75)
-    print("📈 FINAL BENCHMARK SUMMARY (REVIEWER AUDIT 10/10)")
+    print("FINAL BENCHMARK SUMMARY")
     print("=" * 75)
     print(f" • Run Mode:                        {run_mode}")
-    print(f" • Overall Recall@5 on Gold:        {rec_overall:.3f} (Target: >= 0.900)")
-    print(f" • Overall MRR:                     {mrr_overall:.3f} (Target: >= 0.750)")
+    print(f" • Test Split Recall@5 / MRR:       {rec_test:.3f} / {mrr_test:.3f} (Held-out Test Split)")
+    print(f" • Dev Split Recall@5 / MRR:        {rec_dev:.3f} / {mrr_dev:.3f}")
+    print(f" • Overall Recall@5 / MRR:          {rec_overall:.3f} / {mrr_overall:.3f} (Target: >= 0.900 / >= 0.750)")
     print(f" • Implicit Queries Recall@5:       {rec_implicit:.3f} (Target: >= 0.850)")
-    print(f" • Statutes Recall@5 (BNSS/CPA/etc):{rec_stat:.3f} (Target: >= 0.900)")
-    print(f" • Constitution Recall@5:           {rec_const:.3f} (Target: >= 0.900)")
-    print(f" • Test Split Recall@5:             {rec_test:.3f} | Dev Split Recall@5: {rec_dev:.3f}")
+    print(f" • Constitution Recall@5:           {rec_const:.3f} (Standalone: {rec_const_only:.3f}, n={stats['constitution_only']['total']})")
+    print(f" • Statutes Recall@5 (BNSS/CPA/etc):{rec_stat:.3f} (n={stats['statutes']['total']})")
     print(f" • Out-of-Scope Refusal Rate:       {oos_overall_rate * 100:.1f}% (Near-Misses: {oos_near_miss_rate * 100:.1f}%)")
     print(f" • Strict Citation Validity:        {citation_validity * 100:.1f}% (Target: 100%)")
-    print(f" • Dropped Citation Rate:           {dropped_rate * 100:.1f}%")
+    print(f" • Dropped Citation Rate:           {dropped_rate * 100:.1f}% (Prose refs removed: {citations_stats['prose_refs_removed']})")
     print(f" • Rewriter Follow-up Hit Rate:     {rewriter_acc * 100:.1f}% ({rewriter_stats['follow_ups_hit']}/{rewriter_stats['follow_ups_total']})")
     print(f" • Legal Category Accuracy:         {cat_acc * 100:.1f}% (Target: >= 90%)")
     print(f" • Total Evaluation Time:           {elapsed} seconds")
@@ -279,18 +299,25 @@ def run_evaluation():
             "mrr_implicit_only": mrr_implicit,
             "recall_at_5_statutes": rec_stat,
             "recall_at_5_constitution": rec_const,
+            "recall_at_5_constitution_only": rec_const_only,
             "test_split_recall_at_5": rec_test,
+            "test_split_mrr": mrr_test,
             "dev_split_recall_at_5": rec_dev,
             "out_of_scope_refusal_rate": oos_overall_rate,
             "near_miss_refusal_rate": oos_near_miss_rate,
             "citation_validity_rate": citation_validity,
             "dropped_citation_rate": dropped_rate,
+            "prose_refs_removed": citations_stats["prose_refs_removed"],
             "rewriter_followup_hit_rate": rewriter_acc,
             "category_accuracy": cat_acc
         },
         "counts": {
+            "constitution_queries": stats["constitution"]["total"],
+            "constitution_only_queries": stats["constitution_only"]["total"],
             "statute_queries": stats["statutes"]["total"],
             "implicit_queries": stats["implicit"]["total"],
+            "test_queries": stats["test"]["total"],
+            "dev_queries": stats["dev"]["total"],
             "oos_queries": oos_stats["overall"]["total"],
             "near_miss_queries": oos_stats["near_miss"]["total"],
             "followup_turns": rewriter_stats["follow_ups_total"]
@@ -303,28 +330,29 @@ def run_evaluation():
     # Write Markdown Report
     with open(REPORT_PATH, "w", encoding="utf-8") as f:
         f.write("# 🇮🇳 NyayaConnect: Official Legal RAG Benchmark Report\n\n")
-        f.write(f"**Date:** November 2026 | **Dataset:** `eval/gold.jsonl` (120 benchmark queries) | **Mode:** `{run_mode}`\n\n")
-        f.write("## 🎯 Primary Reviewer Metric Gates vs Actual Performance\n\n")
-        f.write("| Metric | Reviewer Target | Measured Result | Status |\n")
-        f.write("| :--- | :---: | :---: | :---: |\n")
-        f.write(f"| **Recall@5 on Gold Provisions (Overall)** | `≥ 0.900` | **`{rec_overall:.3f}`** | {'✅ PASS' if rec_overall >= 0.90 else '⚠️ ATTN'} |\n")
-        f.write(f"| **Mean Reciprocal Rank (MRR)** | `≥ 0.750` | **`{mrr_overall:.3f}`** | {'✅ PASS' if mrr_overall >= 0.75 else '⚠️ ATTN'} |\n")
-        f.write(f"| **Out-of-Scope Refusal Rate (Overall)** | `≥ 0.900` | **`{oos_overall_rate * 100:.1f}%`** | {'✅ PASS' if oos_overall_rate >= 0.90 else '⚠️ ATTN'} |\n")
-        f.write(f"| **Out-of-Scope Near-Miss Refusal** | `≥ 0.900` | **`{oos_near_miss_rate * 100:.1f}%`** | {'✅ PASS' if oos_near_miss_rate >= 0.90 else '⚠️ ATTN'} |\n")
-        f.write(f"| **Strict Citation Validity (Cited ⊂ Context)** | `100.0%` | **`{citation_validity * 100:.1f}%`** | {'✅ PASS' if citation_validity >= 0.99 else '⚠️ ATTN'} |\n")
-        f.write(f"| **Category Accuracy (Independent Labels)** | `≥ 0.900` | **`{cat_acc * 100:.1f}%`** | {'✅ PASS' if cat_acc >= 0.90 else '⚠️ ATTN'} |\n\n")
+        f.write(f"**Date:** {time.strftime('%Y-%m-%d')} | **Dataset:** `eval/gold.jsonl` ({len(dataset)} benchmark queries) | **Mode:** `{run_mode}`\n\n")
+        f.write("## 🎯 Primary Reviewer Metric Gates vs Actual Performance (Test & Overall)\n\n")
+        f.write("| Metric | Target | Test Split | Overall | Status |\n")
+        f.write("| :--- | :---: | :---: | :---: | :---: |\n")
+        f.write(f"| **Recall@5 on Gold Provisions** | `≥ 0.900` | **`{rec_test:.3f}`** | **`{rec_overall:.3f}`** | {'✅ PASS' if rec_test >= 0.90 and rec_overall >= 0.90 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Mean Reciprocal Rank (MRR)** | `≥ 0.750` | **`{mrr_test:.3f}`** | **`{mrr_overall:.3f}`** | {'✅ PASS' if mrr_test >= 0.75 and mrr_overall >= 0.75 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Out-of-Scope Refusal Rate (Overall)** | `≥ 0.900` | — | **`{oos_overall_rate * 100:.1f}%`** | {'✅ PASS' if oos_overall_rate >= 0.90 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Out-of-Scope Near-Miss Refusal** | `≥ 0.900` | — | **`{oos_near_miss_rate * 100:.1f}%`** | {'✅ PASS' if oos_near_miss_rate >= 0.90 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Strict Citation Validity (Cited ⊂ Context)** | `100.0%` | — | **`{citation_validity * 100:.1f}%`** | {'✅ PASS' if citation_validity >= 0.99 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Category Accuracy (Independent Labels)** | `≥ 0.900` | — | **`{cat_acc * 100:.1f}%`** | {'✅ PASS' if cat_acc >= 0.90 else '⚠️ ATTN'} |\n\n")
 
         f.write("## 🔬 Sub-Domain & Ablation Breakdowns\n\n")
         f.write("| Evaluation Dimension | Sample Count | Recall@5 | MRR | Description |\n")
         f.write("| :--- | :---: | :---: | :---: | :--- |\n")
-        f.write(f"| **Statutory Enactments (BNSS/BNS/CPA/RTI)** | {stats['statutes']['total']} | **`{rec_stat:.3f}`** | `{mrr_stat:.3f}` | Measures modern statutes and landmark precedents |\n")
-        f.write(f"| **Constitution of India (Articles 1-395)** | {stats['constitution']['total']} | **`{rec_const:.3f}`** | `{mrr_const:.3f}` | Official gazetted text & constitutional schedules |\n")
-        f.write(f"| **Implicit Scenarios (No Article Named)** | {stats['implicit']['total']} | **`{rec_implicit:.3f}`** | `{mrr_implicit:.3f}` | Real citizen facts without legal terminology |\n")
-        f.write(f"| **Test Split (Frozen Evaluation)** | {stats['test']['total']} | **`{rec_test:.3f}`** | `{mrr_test:.3f}` | Independent evaluation split |\n")
-        f.write(f"| **Dev Split (Threshold Tuning)** | {stats['dev']['total']} | **`{rec_dev:.3f}`** | `{mrr_dev:.3f}` | Calibrated cutoff tuning split |\n\n")
+        f.write(f"| **Test Split (Held-Out Evaluation)** | {stats['test']['total']} | **`{rec_test:.3f}`** | `{mrr_test:.3f}` | Independent evaluation split (no tuning) |\n")
+        f.write(f"| **Dev Split (Threshold Calibration)** | {stats['dev']['total']} | **`{rec_dev:.3f}`** | `{mrr_dev:.3f}` | Calibrated cutoff tuning split |\n")
+        f.write(f"| **Constitution of India (Standalone)** | {stats['constitution_only']['total']} | **`{rec_const_only:.3f}`** | `{mrr_const_only:.3f}` | Standalone Constitutional Articles & Schedules |\n")
+        f.write(f"| **Constitution of India (All Including Mixed)** | {stats['constitution']['total']} | **`{rec_const:.3f}`** | `{mrr_const:.3f}` | Constitutional text & mixed cases |\n")
+        f.write(f"| **Statutory Enactments (BNSS/BNS/CPA/RTI)** | {stats['statutes']['total']} | **`{rec_stat:.3f}`** | `{mrr_stat:.3f}` | Modern bare acts and landmark precedents |\n")
+        f.write(f"| **Implicit Scenarios (No Article Named)** | {stats['implicit']['total']} | **`{rec_implicit:.3f}`** | `{mrr_implicit:.3f}` | Real citizen facts without legal terminology |\n\n")
 
         f.write("## 🛡️ Code-Level Grounding & Conversational Polish\n\n")
-        f.write(f"- **Dropped Citation Rate:** `{dropped_rate * 100:.1f}%` ({citations_stats['dropped_by_verifier']} hallucinated or ungrounded quotes dropped without overwriting)\n")
+        f.write(f"- **Dropped Citation Rate:** `{dropped_rate * 100:.1f}%` ({citations_stats['dropped_by_verifier']} hallucinated or ungrounded quotes dropped without overwriting; unretrieved prose refs removed: `{citations_stats['prose_refs_removed']}`)\n")
         f.write(f"- **Contextual Query Rewriter Hit Rate:** `{rewriter_acc * 100:.1f}%` ({rewriter_stats['follow_ups_hit']}/{rewriter_stats['follow_ups_total']} conversational pronoun follow-ups resolved to gold provisions)\n")
         f.write(f"- **Benchmark Wall Time:** `{elapsed}s` on local machine\n")
 

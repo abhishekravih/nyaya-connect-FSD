@@ -99,10 +99,13 @@ app.include_router(lawyers.router, prefix="", include_in_schema=False)
 # -----------------------------------------------------------------------------
 # Frontend Compatibility Bridges for Person 1
 # -----------------------------------------------------------------------------
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
+
 class LegalQuestionBridgeRequest(BaseModel):
     query: str
     lang: str = "English"
+    chat_history: Optional[List[Dict[str, Any]]] = None
 
 LANGUAGE_COMPAT_MAP = {
     "kannada": "kn-IN",
@@ -124,34 +127,73 @@ def resolve_compat_language(lang_str: str) -> str:
 @app.post("/api/v1/legal-question", tags=["Frontend Compatibility"])
 @app.post("/legal-question", tags=["Frontend Compatibility"])
 async def legal_question_compatibility(payload: LegalQuestionBridgeRequest):
-    from backend.routers.orchestrator import orchestrate_legal_assist, LegalAssistRequest
+    try:
+        from routers.orchestrator import orchestrate_legal_assist, LegalAssistRequest
+    except ImportError:
+        from backend.routers.orchestrator import orchestrate_legal_assist, LegalAssistRequest
+
     lang_code = resolve_compat_language(payload.lang)
     res = await orchestrate_legal_assist(LegalAssistRequest(
         query=payload.query,
-        source_language=lang_code
+        source_language=lang_code,
+        chat_history=payload.chat_history or [],
     ))
+    cited_serialized = [
+        {
+            "article_number": a.article_number,
+            "part": a.part,
+            "title": a.title,
+            "exact_quote": a.exact_quote or a.relevance_summary,
+            "excerpt": a.exact_quote or a.relevance_summary,
+            "relevance_summary": a.relevance_summary,
+        }
+        for a in res.constitutional_articles
+    ]
     return {
         "answer_text": res.explanation,
-        "cited_articles": [a.model_dump() for a in res.constitutional_articles],
+        "answer": res.explanation,
+        "cited_articles": cited_serialized,
         "recommended_category": res.category,
+        "recommended_case_category": res.category,
+        "urgency_level": res.urgency_level,
+        "consult_lawyer_immediately": res.consult_lawyer_immediately,
+        "suggested_action": res.suggested_action,
+        "disclaimer": res.disclaimer,
+        "prompt_injection_detected": res.prompt_injection_detected,
+        "is_out_of_scope": res.is_out_of_scope,
         "recommended_lawyers": [l.model_dump() for l in res.recommended_lawyers],
-        "confidence_score": None
     }
 
 @app.post("/api/v1/voice-query", tags=["Frontend Compatibility"])
 @app.post("/voice-query", tags=["Frontend Compatibility"])
 async def voice_query_compatibility(payload: dict):
-    from backend.routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest
+    try:
+        from routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest
+    except ImportError:
+        from backend.routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest
+
     blob = payload.get("blob", "")
     lang = payload.get("lang", "English")
     transcript = payload.get("transcript") or payload.get("browser_transcript")
     lang_code = resolve_compat_language(lang)
 
-    return await voice_ask_json_endpoint(VoiceAskJSONRequest(
+    voice_res = await voice_ask_json_endpoint(VoiceAskJSONRequest(
         audio_base64=blob if isinstance(blob, str) and len(blob) > 0 else None,
         transcript=transcript if isinstance(transcript, str) and len(transcript.strip()) > 0 else None,
         source_language=lang_code
     ))
+    res_dict = voice_res.model_dump()
+    res_dict["transcript"] = voice_res.transcribed_vernacular_text
+    res_dict["rag_response"] = {
+        "answer_text": voice_res.translated_explanation or voice_res.original_english_explanation,
+        "cited_articles": [a.model_dump() for a in voice_res.constitutional_articles],
+        "recommended_category": voice_res.recommended_case_category,
+        "urgency_level": voice_res.urgency_level,
+        "consult_lawyer_immediately": voice_res.consult_lawyer_immediately,
+        "suggested_action": voice_res.suggested_action,
+        "disclaimer": voice_res.disclaimer,
+    }
+    return res_dict
 
 # -----------------------------------------------------------------------------
 # Health Check & Gateway Diagnostics

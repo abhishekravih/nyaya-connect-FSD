@@ -38,7 +38,7 @@ To ensure model selection decisions are empirically driven rather than arbitrary
 
 ---
 
-## 🏛️ 10/10 Production Architecture
+## Production Hybrid Architecture
 
 ```
 User / Teammate Frontend (Person 1 & 2 / Person 4 Orchestrator)

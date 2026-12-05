@@ -370,7 +370,7 @@ def extract_articles_and_schedules(doc: fitz.Document) -> List[Dict[str, Any]]:
 
 def get_expanded_statutory_and_precedent_corpus() -> List[Dict[str, Any]]:
     """
-    Comprehensive Multi-Source Legal Corpus (Reviewer 10/10 Architecture):
+    Comprehensive Multi-Source Legal Corpus:
     - Consumer Protection Act, 2019 (CPA) - Complete Definitions, CCPA, Commissions, Appeals, Product Liability
     - Bharatiya Nagarik Suraksha Sanhita, 2023 (BNSS) - Arrest, Interrogation (Sec 38), Forensic Mandate, Bail (Sec 479, 480, 482, 483), Zero FIR
     - Bharatiya Nyaya Sanhita, 2023 (BNS) - Offences against Body, Women, Property, Negligence, Sovereignty

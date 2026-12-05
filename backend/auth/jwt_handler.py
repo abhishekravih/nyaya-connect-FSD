@@ -29,8 +29,14 @@ from database import get_db
 
 load_dotenv()
 
-# Security configuration
-SECRET_KEY = os.getenv("SECRET_KEY", "nyayaconnect_backend_super_secret_dev_key_replace_for_production_2026")
+# Security configuration — fail fast if SECRET_KEY is omitted or left empty
+_raw_secret_key = os.getenv("SECRET_KEY", "").strip()
+if not _raw_secret_key:
+    raise RuntimeError(
+        "SECRET_KEY environment variable is required and must not be empty. "
+        "Set SECRET_KEY in backend/.env or deployment environment before starting."
+    )
+SECRET_KEY = _raw_secret_key
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
 

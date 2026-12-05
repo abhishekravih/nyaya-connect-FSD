@@ -24,7 +24,11 @@ MOCK_RAG_RESPONSE = {
 
 def test_voice_ask_multipart_with_browser_transcript():
     """Verify POST /api/v1/voice/ask accepts multipart/form-data with browser fallback transcript."""
-    with patch("backend.routers.voice_bridge.query_rag_engine", new=AsyncMock(return_value=MOCK_RAG_RESPONSE)):
+    with (
+        patch("routers.voice_bridge.stage_3_translate_to_english", new=AsyncMock(return_value="What are my rights if arrested?")),
+        patch("routers.voice_bridge.stage_4_translate_to_vernacular", new=AsyncMock(return_value=("Article 22 protects arrested persons.", ["Article 22"]))),
+        patch("routers.voice_bridge.query_rag_engine", new=AsyncMock(return_value=MOCK_RAG_RESPONSE)),
+    ):
         res = client.post(
             "/api/v1/voice/ask",
             data={

@@ -139,7 +139,7 @@ def test_hybrid_retrieval_exact_article_extraction():
 
 
 def test_cross_encoder_reranker_integration():
-    """Reviewer 10/10 Upgrade 3: Verify Cross-Encoder neural reranker scores are computed."""
+    """Verify Cross-Encoder neural reranker scores are computed."""
     results = hybrid_retrieve("Can police detain an accused for more than 24 hours without magistrate?", top_k=3)
     assert len(results) > 0
     for doc in results:
@@ -148,7 +148,7 @@ def test_cross_encoder_reranker_integration():
 
 
 def test_multi_turn_chat_history_rewriting():
-    """Reviewer 10/10 Upgrade 1: Contextual Query Rewriter resolves pronouns and follow-up turns."""
+    """Contextual Query Rewriter resolves pronouns and follow-up turns."""
     payload = {
         "query": "Can I meet my lawyer during this time?",
         "chat_history": [
@@ -287,4 +287,87 @@ def test_rate_limiter_blocks_burst():
     # Reset
     with _rate_limit_lock:
         _client_request_history.clear()
+
+
+def test_prose_verifier_redacts_unretrieved_articles():
+    """Extend citation verifier to answer prose so unretrieved Articles/Sections are stripped."""
+    mock_docs = [
+        {
+            "text": "No person shall be deprived of his life or personal liberty except according to procedure established by law.",
+            "metadata": {
+                "article_number": "Article 21",
+                "provisions": ["Article 21"],
+                "source": "Constitution of India",
+            },
+        }
+    ]
+    valid_quote = "No person shall be deprived of his life or personal liberty except according to procedure established by law."
+    resp = RAGLegalResponse(
+        query="What is right to life?",
+        answer="Under Article 21 and Article 999, life is protected alongside BNSS Section 777.",
+        cited_articles=[CitedArticle(article="Article 21", part="Part III", exact_quote=valid_quote)],
+        recommended_case_category="Civil",
+        urgency_level="Low",
+        suggested_action="Seek counsel",
+    )
+    verified, _ = verify_grounded_response(resp, mock_docs)
+    assert "Article 21" in verified.answer
+    assert "Article 999" not in verified.answer
+    assert "Section 777" not in verified.answer
+    assert verified.unverified_prose_refs_removed >= 2
+
+
+def test_sentence_id_resolution_produces_verbatim_quote():
+    """Sentence IDs selected by LLM materialize into exact verbatim quotes with zero dropped citations."""
+    from rag_chain import _annotate_chunk_sentences, _finalize_llm_json
+    body = "No person shall be deprived of his life or personal liberty except according to procedure established by law."
+    _, sent_lookup = _annotate_chunk_sentences(1, body, ["Article 21"])
+    assert "P1-S1" in sent_lookup
+    state = {
+        "clean_query": "What is Article 21?",
+        "effective_query": "What is Article 21?",
+        "retrieved_docs": [{
+            "text": body,
+            "metadata": {"article_number": "Article 21", "provisions": ["Article 21"], "source": "Constitution of India"},
+        }],
+        "sentence_lookup": sent_lookup,
+    }
+    raw_json = (
+        '{"answer":"Under Article 21, personal liberty is protected.",'
+        '"cited_articles":[{"article":"Article 21","part":"Part III","sentence_ids":["P1-S1"]}],'
+        '"recommended_case_category":"Civil","urgency_level":"Low",'
+        '"suggested_action":"File a petition","consult_lawyer_immediately":false}'
+    )
+    res = _finalize_llm_json(raw_json, state, generation_mode="groq-live")
+    assert res.dropped_citations_count == 0
+    assert len(res.cited_articles) == 1
+    assert res.cited_articles[0].exact_quote == body
+
+
+def test_sqlite_cache_ttl_and_readiness_non_blocking():
+    """Verify SQLiteQueryCache expires entries past TTL and /health/ready works non-blockingly."""
+    from main import SQLiteQueryCache
+    cache = SQLiteQueryCache(db_path="test_ttl_cache.db", default_ttl_seconds=1)
+    try:
+        cache.set("ttl_test_key", {"answer": "fresh"})
+        assert cache.get("ttl_test_key", ttl_seconds=60) == {"answer": "fresh"}
+        assert cache.get("ttl_test_key", ttl_seconds=0) is None
+    finally:
+        if os.path.exists(cache.db_path):
+            os.remove(cache.db_path)
+
+    ready_res = client.get("/health/ready")
+    assert ready_res.status_code == 200
+    assert ready_res.json()["chunks_indexed"] >= 1400
+
+
+def test_rag_stream_endpoint_emits_sse_frames():
+    """Verify POST /api/v1/rag/ask/stream emits status, token, and done SSE events."""
+    with client.stream("POST", "/api/v1/rag/ask/stream", json={"query": "What is Article 21?", "top_k": 2}) as res:
+        assert res.status_code == 200
+        assert "text/event-stream" in res.headers.get("content-type", "")
+        raw_text = "".join(chunk for chunk in res.iter_text())
+    assert "event: token" in raw_text
+    assert "event: done" in raw_text
+    assert "Article 21" in raw_text
 

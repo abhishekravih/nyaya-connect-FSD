@@ -61,8 +61,10 @@ class VoiceAskJSONRequest(BaseModel):
 
 class ArticleCitation(BaseModel):
     article_number: str
+    part: Optional[str] = ""
     title: str
     relevance_summary: str
+    exact_quote: Optional[str] = ""
 
 class VoiceAskResponse(BaseModel):
     success: bool
@@ -72,6 +74,10 @@ class VoiceAskResponse(BaseModel):
     translated_english_query: str
     constitutional_articles: List[ArticleCitation]
     recommended_case_category: str
+    urgency_level: str = "Low"
+    consult_lawyer_immediately: bool = False
+    suggested_action: str = ""
+    disclaimer: str = ""
     translated_explanation: str
     original_english_explanation: str
     preserved_citations: List[str]
@@ -441,32 +447,131 @@ async def stage_4_translate_to_vernacular(
 # RAG Service Bridge
 # -----------------------------------------------------------------------------
 
-async def query_rag_engine(english_query: str) -> Dict[str, Any]:
-    """Queries ChromaDB RAG Service on port 8001."""
-    target_urls = [
-        f"{RAG_SERVICE_URL}/rag/ask",
-        f"{RAG_LOCAL_URL}/rag/ask"
-    ]
-    last_error = None
-    for url in target_urls:
+async def call_rag_ask(
+    english_query: str,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
+    language: str = "en",
+) -> Dict[str, Any]:
+    """
+    Calls the RAG microservice `/api/v1/rag/ask` with a realistic 25s timeout.
+    Falls back to `RAG_LOCAL_URL` ONLY on connection/DNS failure (never retries HTTP 4xx/429/5xx).
+    """
+    payload: Dict[str, Any] = {"query": english_query, "language": language}
+    if chat_history:
+        payload["chat_history"] = chat_history[-6:]
+
+    primary_url = f"{RAG_SERVICE_URL.rstrip('/')}/rag/ask"
+    local_url = f"{RAG_LOCAL_URL.rstrip('/')}/rag/ask"
+    urls_to_try = [primary_url] + ([local_url] if local_url != primary_url else [])
+
+    last_connect_err = None
+    for idx, url in enumerate(urls_to_try):
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                res = await client.post(url, json={"query": english_query})
-                if res.status_code == 200:
-                    return res.json()
-                last_error = f"HTTP {res.status_code}: {res.text}"
-        except Exception as e:
-            last_error = str(e)
-            continue
+            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=4.0)) as client:
+                res = await client.post(url, json=payload)
+        except httpx.ConnectError as exc:
+            last_connect_err = str(exc)
+            if idx == 0 and len(urls_to_try) > 1:
+                continue
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"RAG microservice is unreachable at {url}. Error: {last_connect_err}",
+            )
+        except httpx.TimeoutException as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=f"RAG microservice timed out at {url}: {exc}",
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"RAG microservice request failed: {exc}",
+            )
+
+        if res.status_code == 200:
+            return res.json()
+        if res.status_code == 429:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="RAG rate limit exceeded. Please wait briefly before retrying.",
+            )
+        if 400 <= res.status_code < 500:
+            raise HTTPException(
+                status_code=res.status_code,
+                detail=f"Upstream RAG rejected request ({res.status_code}): {res.text[:240]}",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream RAG service failed with HTTP {res.status_code}",
+        )
 
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=f"Constitutional RAG microservice is unreachable at {RAG_SERVICE_URL}. Error: {last_error}"
+        detail=f"RAG microservice unavailable. Error: {last_connect_err}",
     )
+
+
+async def query_rag_engine(
+    english_query: str,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Queries ChromaDB RAG Service on port 8001."""
+    return await call_rag_ask(english_query, chat_history=chat_history)
 
 # -----------------------------------------------------------------------------
 # Route Endpoints
 # -----------------------------------------------------------------------------
+
+def _build_voice_articles(rag_result: Dict[str, Any]) -> List[ArticleCitation]:
+    rich = rag_result.get("cited_articles") or []
+    legacy = rag_result.get("articles") or []
+    if rich:
+        out: List[ArticleCitation] = []
+        for idx, art in enumerate(rich):
+            art_num = art.get("article") or art.get("article_number") or "Legal Provision"
+            part = art.get("part") or ""
+            quote = art.get("exact_quote") or art.get("excerpt") or art.get("relevance_summary") or ""
+            title = art.get("title") or (legacy[idx].get("title") if idx < len(legacy) else "") or part or art_num
+            out.append(ArticleCitation(
+                article_number=art_num,
+                part=part,
+                title=title,
+                relevance_summary=quote or f"Grounded provision under {art_num}",
+                exact_quote=quote,
+            ))
+        return out
+    return [ArticleCitation(**art) for art in legacy]
+
+
+def _build_voice_response(
+    valid_lang: str,
+    speech_source: str,
+    vernacular_text: str,
+    english_query: str,
+    rag_result: Dict[str, Any],
+    translated_explanation: str,
+    raw_explanation: str,
+    preserved_citations: List[str],
+    elapsed_ms: float,
+) -> VoiceAskResponse:
+    return VoiceAskResponse(
+        success=True,
+        source_language=valid_lang,
+        speech_source=speech_source,
+        transcribed_vernacular_text=vernacular_text,
+        translated_english_query=english_query,
+        constitutional_articles=_build_voice_articles(rag_result),
+        recommended_case_category=rag_result.get("recommended_case_category", "Consumer"),
+        urgency_level=rag_result.get("urgency_level") or "Low",
+        consult_lawyer_immediately=bool(rag_result.get("consult_lawyer_immediately")),
+        suggested_action=rag_result.get("suggested_action") or "",
+        disclaimer=rag_result.get("disclaimer") or "",
+        translated_explanation=translated_explanation,
+        original_english_explanation=raw_explanation,
+        preserved_citations=preserved_citations,
+        pipeline_latency_ms=elapsed_ms,
+    )
+
 
 @router.post("/ask", response_model=VoiceAskResponse, summary="Vernacular Voice-to-RAG 4-Stage Bridge")
 async def voice_ask_endpoint(
@@ -513,7 +618,7 @@ async def voice_ask_endpoint(
 
     # Query RAG engine
     rag_result = await query_rag_engine(english_query)
-    raw_explanation = rag_result.get("explanation", "")
+    raw_explanation = rag_result.get("explanation") or rag_result.get("answer") or ""
 
     # Stage 4: Reverse translation with citation preservation
     translated_explanation, preserved_citations = await stage_4_translate_to_vernacular(
@@ -522,18 +627,16 @@ async def voice_ask_endpoint(
 
     elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
-    return VoiceAskResponse(
-        success=True,
-        source_language=valid_lang,
-        speech_source=speech_source,
-        transcribed_vernacular_text=vernacular_text,
-        translated_english_query=english_query,
-        constitutional_articles=[ArticleCitation(**art) for art in rag_result.get("articles", [])],
-        recommended_case_category=rag_result.get("recommended_case_category", "Consumer"),
-        translated_explanation=translated_explanation,
-        original_english_explanation=raw_explanation,
-        preserved_citations=preserved_citations,
-        pipeline_latency_ms=elapsed_ms
+    return _build_voice_response(
+        valid_lang,
+        speech_source,
+        vernacular_text,
+        english_query,
+        rag_result,
+        translated_explanation,
+        raw_explanation,
+        preserved_citations,
+        elapsed_ms,
     )
 
 @router.post("/ask-json", response_model=VoiceAskResponse, summary="Vernacular Voice Pipeline JSON Alternative")
@@ -574,7 +677,7 @@ async def voice_ask_json_endpoint(payload: VoiceAskJSONRequest = Body(...)):
 
     english_query = await stage_3_translate_to_english(vernacular_text, valid_lang)
     rag_result = await query_rag_engine(english_query)
-    raw_explanation = rag_result.get("explanation", "")
+    raw_explanation = rag_result.get("explanation") or rag_result.get("answer") or ""
 
     translated_explanation, preserved_citations = await stage_4_translate_to_vernacular(
         raw_explanation, valid_lang
@@ -582,16 +685,14 @@ async def voice_ask_json_endpoint(payload: VoiceAskJSONRequest = Body(...)):
 
     elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
-    return VoiceAskResponse(
-        success=True,
-        source_language=valid_lang,
-        speech_source=speech_source,
-        transcribed_vernacular_text=vernacular_text,
-        translated_english_query=english_query,
-        constitutional_articles=[ArticleCitation(**art) for art in rag_result.get("articles", [])],
-        recommended_case_category=rag_result.get("recommended_case_category", "Consumer"),
-        translated_explanation=translated_explanation,
-        original_english_explanation=raw_explanation,
-        preserved_citations=preserved_citations,
-        pipeline_latency_ms=elapsed_ms
+    return _build_voice_response(
+        valid_lang,
+        speech_source,
+        vernacular_text,
+        english_query,
+        rag_result,
+        translated_explanation,
+        raw_explanation,
+        preserved_citations,
+        elapsed_ms,
     )
