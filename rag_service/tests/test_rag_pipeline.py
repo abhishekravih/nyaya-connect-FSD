@@ -371,3 +371,53 @@ def test_rag_stream_endpoint_emits_sse_frames():
     assert "event: done" in raw_text
     assert "Article 21" in raw_text
 
+
+def test_internal_service_key_enforced_when_configured(monkeypatch):
+    """Verify POST /api/v1/rag/* enforces X-Internal-Service-Key when RAG_INTERNAL_API_KEY is set."""
+    monkeypatch.setenv("RAG_INTERNAL_API_KEY", "secret-gateway-key")
+
+    missing_res = client.post("/api/v1/rag/ask", json={"query": "What is Article 21?"})
+    assert missing_res.status_code == 401
+
+    wrong_res = client.post(
+        "/api/v1/rag/ask",
+        json={"query": "What is Article 21?"},
+        headers={"X-Internal-Service-Key": "wrong-key"},
+    )
+    assert wrong_res.status_code == 401
+
+    ok_res = client.post(
+        "/api/v1/rag/ask",
+        json={"query": "What is Article 21?"},
+        headers={"X-Internal-Service-Key": "secret-gateway-key"},
+    )
+    assert ok_res.status_code == 200
+
+
+def test_untrusted_x_forwarded_for_is_ignored_in_rate_limiter(monkeypatch):
+    """Verify spoofed X-Forwarded-For headers from untrusted peers cannot bypass rate limiting."""
+    import main as rag_main
+
+    monkeypatch.delenv("RAG_INTERNAL_API_KEY", raising=False)
+    monkeypatch.setattr(rag_main, "RATE_LIMIT_PER_MINUTE", 1)
+    with rag_main._rate_limit_lock:
+        rag_main._client_request_history.clear()
+
+    first = client.post(
+        "/api/v1/rag/ask",
+        json={"query": "What is Article 21?"},
+        headers={"X-Forwarded-For": "1.2.3.4"},
+    )
+    assert first.status_code == 200
+
+    # Different spoofed IP from untrusted peer ('testclient') must still hit the same bucket -> 429
+    second = client.post(
+        "/api/v1/rag/ask",
+        json={"query": "What is Article 19?"},
+        headers={"X-Forwarded-For": "5.6.7.8"},
+    )
+    assert second.status_code == 429
+
+    with rag_main._rate_limit_lock:
+        rag_main._client_request_history.clear()
+

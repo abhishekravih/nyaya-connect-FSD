@@ -1,10 +1,12 @@
 import lawyers from '../mocks/lawyers.json';
 import responses from '../mocks/rag_responses.json';
 
-const mocked = process.env.NEXT_PUBLIC_USE_MOCKS !== 'false';
-const RAG_API_URL = (process.env.NEXT_PUBLIC_RAG_API_URL || '').replace(/\/+$/, '');
+const mocked = process.env.NEXT_PUBLIC_USE_MOCKS === 'true';
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000/api/v1'
+).replace(/\/+$/, '');
 
-export const isRagConfigured = Boolean(RAG_API_URL);
+export const isRagConfigured = !mocked && Boolean(API_BASE_URL);
 export const isDemoMarketplace = mocked;
 
 const LANG_CODE_MAP = {
@@ -53,11 +55,9 @@ function toLanguageCode(lang = 'English') {
   return prefix || 'en';
 }
 
-function toRagEndpoint(path) {
-  if (RAG_API_URL.endsWith('/api/v1')) {
-    return `${RAG_API_URL}${path}`;
-  }
-  return `${RAG_API_URL}/api/v1${path}`;
+function toBackendEndpoint(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE_URL}${cleanPath}`;
 }
 
 async function parseErrorDetail(res, fallback) {
@@ -131,9 +131,8 @@ export function normalizeRagResponse(data) {
 }
 
 async function request(path, options = {}) {
-  const base = process.env.NEXT_PUBLIC_API_BASE_URL;
-  if (!base) throw new Error('Set NEXT_PUBLIC_API_BASE_URL to use the live API.');
-  const res = await fetch(`${base}${path}`, {
+  if (!API_BASE_URL) throw new Error('Set NEXT_PUBLIC_API_BASE_URL to use the live API.');
+  const res = await fetch(toBackendEndpoint(path), {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
@@ -144,33 +143,28 @@ async function request(path, options = {}) {
 }
 
 /**
- * Checks whether the configured RAG microservice is reachable and reports indexed chunks.
+ * Checks RAG health via the canonical backend gateway (`GET /api/v1/health/rag`).
+ * @returns {Promise<import('../types/legal').RagHealthStatus>}
  */
 export async function checkRagHealth() {
-  if (!RAG_API_URL) {
+  if (mocked || !API_BASE_URL) {
     return { configured: false, connected: false };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const res = await fetch(toRagEndpoint('/rag/health'), {
+    const res = await fetch(toBackendEndpoint('/health/rag'), {
       signal: controller.signal,
     });
     if (!res.ok) {
       return { configured: true, connected: false, error: `HTTP ${res.status}` };
     }
-    const data = await res.json();
-    return {
-      configured: true,
-      connected: true,
-      chunks: data?.vector_store?.total_chunks ?? null,
-      mode: data?.llm_engine?.mode || 'rag',
-    };
+    return await res.json();
   } catch (err) {
     return {
       configured: true,
       connected: false,
-      error: err?.message || 'RAG service unreachable',
+      error: err?.message || 'Backend gateway unreachable',
     };
   } finally {
     clearTimeout(timer);
@@ -190,8 +184,8 @@ export async function getLawyerById(id) {
 }
 
 /**
- * Queries the live RAG microservice when NEXT_PUBLIC_RAG_API_URL is set,
- * falling back to the backend bridge or local mock fixtures.
+ * Queries the canonical backend legal-question bridge (`browser -> backend -> RAG`).
+ * @returns {Promise<import('../types/legal').LegalAssistantResponse>}
  */
 export async function askLegalQuestion(
   query,
@@ -200,28 +194,8 @@ export async function askLegalQuestion(
   signal
 ) {
   const trimmed = sanitizeChatInput(query, 2000);
-
-  if (RAG_API_URL) {
-    if (trimmed.length < 2) {
-      throw new Error('Please enter at least 2 characters for your legal question.');
-    }
-    const res = await fetch(toRagEndpoint('/rag/ask'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        query: trimmed,
-        language: toLanguageCode(lang),
-        chat_history: sanitizeHistory(chatHistory),
-        top_k: 4,
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(
-        await parseErrorDetail(res, `RAG service failed (${res.status})`)
-      );
-    }
-    return normalizeRagResponse(await res.json());
+  if (trimmed.length < 2) {
+    throw new Error('Please enter at least 2 characters for your legal question.');
   }
 
   if (!mocked) {
@@ -272,8 +246,9 @@ function parseSseBlock(block) {
 }
 
 /**
- * Streams live RAG answer tokens via POST /api/v1/rag/ask/stream (SSE)
- * and invokes callbacks `{ onStatus, onToken }`, resolving with the final normalized payload.
+ * Streams live RAG answer tokens through the canonical backend SSE proxy (`/api/v1/legal-question/stream`)
+ * and invokes `{ onStatus, onToken }`, resolving with the final normalized payload.
+ * @returns {Promise<import('../types/legal').LegalAssistantResponse>}
  */
 export async function askLegalQuestionStream(
   query,
@@ -289,13 +264,13 @@ export async function askLegalQuestionStream(
     throw new Error('Please enter at least 2 characters for your legal question.');
   }
 
-  if (!RAG_API_URL) {
+  if (mocked) {
     const res = await askLegalQuestion(trimmed, lang, chatHistory, signal);
     if (res?.answer_text) onToken?.(res.answer_text, res.answer_text);
     return res;
   }
 
-  const res = await fetch(toRagEndpoint('/rag/ask/stream'), {
+  const res = await fetch(toBackendEndpoint('/legal-question/stream'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -304,15 +279,14 @@ export async function askLegalQuestionStream(
     signal,
     body: JSON.stringify({
       query: trimmed,
-      language: toLanguageCode(lang),
+      lang,
       chat_history: sanitizeHistory(chatHistory),
-      top_k: 4,
     }),
   });
 
   if (!res.ok) {
     throw new Error(
-      await parseErrorDetail(res, `RAG service failed (${res.status})`)
+      await parseErrorDetail(res, `Backend legal stream failed (${res.status})`)
     );
   }
 
@@ -369,19 +343,9 @@ export async function askLegalQuestionStream(
   throw new Error('RAG stream ended without a response payload.');
 }
 
-const VOICE_BCP47_MAP = {
-  english: 'en-IN',
-  hindi: 'hi-IN',
-  kannada: 'kn-IN',
-  tamil: 'ta-IN',
-  telugu: 'te-IN',
-  marathi: 'mr-IN',
-  bengali: 'bn-IN',
-};
-
 /**
- * Transcribes recorded voice audio via the RAG Whisper endpoint or backend multipart voice route,
- * and returns `{ transcript, source, lang, rag_response? }` without JSON-stringifying Blobs.
+ * Transcribes recorded voice audio via the canonical backend `/api/v1/voice/transcribe`
+ * proxy and routes the transcript through `/api/v1/legal-question`.
  */
 export async function submitVoiceQuery(
   blob,
@@ -390,7 +354,7 @@ export async function submitVoiceQuery(
   chatHistory = [],
   signal
 ) {
-  if (RAG_API_URL) {
+  if (!mocked) {
     const formData = new FormData();
     if (blob && blob.size > 0) {
       formData.append('audio_file', blob, 'voice_query.webm');
@@ -400,7 +364,7 @@ export async function submitVoiceQuery(
       formData.append('browser_transcript', String(browserTranscript).trim());
     }
 
-    const transcribeRes = await fetch(toRagEndpoint('/rag/transcribe'), {
+    const transcribeRes = await fetch(toBackendEndpoint('/voice/transcribe'), {
       method: 'POST',
       signal,
       body: formData,
@@ -421,43 +385,6 @@ export async function submitVoiceQuery(
       signal
     );
     return { transcript, source, lang, rag_response };
-  }
-
-  if (!mocked) {
-    const base = process.env.NEXT_PUBLIC_API_BASE_URL;
-    if (!base) throw new Error('Set NEXT_PUBLIC_API_BASE_URL to use the live API.');
-    const formData = new FormData();
-    if (blob && blob.size > 0) {
-      formData.append('audio_file', blob, 'voice_query.webm');
-    }
-    const bcp47 = VOICE_BCP47_MAP[String(lang || 'English').trim().toLowerCase()] || 'en-IN';
-    formData.append('source_language', bcp47);
-    if (String(browserTranscript || '').trim()) {
-      formData.append('browser_transcript', String(browserTranscript).trim());
-    }
-    const res = await fetch(`${base}/voice/ask`, {
-      method: 'POST',
-      signal,
-      body: formData,
-    });
-    if (!res.ok) {
-      throw new Error(await parseErrorDetail(res, `Voice query failed (${res.status})`));
-    }
-    const data = await res.json();
-    return {
-      transcript: data.transcribed_vernacular_text || browserTranscript || '',
-      source: data.speech_source || 'backend_voice',
-      lang,
-      rag_response: normalizeRagResponse({
-        answer_text: data.translated_explanation || data.original_english_explanation,
-        cited_articles: data.constitutional_articles,
-        recommended_category: data.recommended_case_category,
-        urgency_level: data.urgency_level,
-        consult_lawyer_immediately: data.consult_lawyer_immediately,
-        suggested_action: data.suggested_action,
-        disclaimer: data.disclaimer,
-      }),
-    };
   }
 
   await wait();

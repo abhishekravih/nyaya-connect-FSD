@@ -77,6 +77,8 @@ def run_evaluation():
         "valid_surviving": 0,
         "dropped_by_verifier": 0,
         "prose_refs_removed": 0,
+        "live_llm_in_scope": 0,
+        "offline_fallback_in_scope": 0,
     }
 
     category_stats = {
@@ -204,6 +206,10 @@ def run_evaluation():
 
         # Strict Citation Validity & Dropped Rate Check
         if not is_oos:
+            if getattr(resp, "generation_mode", "") in ("groq-live", "gemini-live"):
+                citations_stats["live_llm_in_scope"] += 1
+            else:
+                citations_stats["offline_fallback_in_scope"] += 1
             dropped_count = getattr(resp, "dropped_citations_count", 0)
             citations_stats["dropped_by_verifier"] += dropped_count
             citations_stats["prose_refs_removed"] += getattr(resp, "unverified_prose_refs_removed", 0)
@@ -237,8 +243,8 @@ def run_evaluation():
         progress = f"[{i+1:03d}/{len(dataset)}]"
         prov_preview = gold_provs[0] if gold_provs else ("OOS-NearMiss" if is_near_miss else "OOS")
         print(f" {progress} Split: {split.upper():<4} | Cat: {resp.recommended_case_category:<8} | Gold: {prov_preview:<20} | {q[:45]}...")
-        if run_mode in ("Gemini Live API", "Groq Live API"):
-            time.sleep(0.25)
+        if run_mode in ("Gemini Live API", "Groq Live API") and not is_oos:
+            time.sleep(float(os.getenv("EVAL_SLEEP_SECONDS", "2.5")))
 
     elapsed = round(time.time() - start_time, 2)
 
@@ -282,6 +288,7 @@ def run_evaluation():
     print(f" • Out-of-Scope Refusal Rate:       {oos_overall_rate * 100:.1f}% (Near-Misses: {oos_near_miss_rate * 100:.1f}%)")
     print(f" • Strict Citation Validity:        {citation_validity * 100:.1f}% (Target: 100%)")
     print(f" • Dropped Citation Rate:           {dropped_rate * 100:.1f}% (Prose refs removed: {citations_stats['prose_refs_removed']})")
+    print(f" • Live LLM vs Offline In-Scope:    {citations_stats['live_llm_in_scope']} live / {citations_stats['offline_fallback_in_scope']} fallback")
     print(f" • Rewriter Follow-up Hit Rate:     {rewriter_acc * 100:.1f}% ({rewriter_stats['follow_ups_hit']}/{rewriter_stats['follow_ups_total']})")
     print(f" • Legal Category Accuracy:         {cat_acc * 100:.1f}% (Target: >= 90%)")
     print(f" • Total Evaluation Time:           {elapsed} seconds")
@@ -308,6 +315,8 @@ def run_evaluation():
             "citation_validity_rate": citation_validity,
             "dropped_citation_rate": dropped_rate,
             "prose_refs_removed": citations_stats["prose_refs_removed"],
+            "live_llm_in_scope": citations_stats["live_llm_in_scope"],
+            "offline_fallback_in_scope": citations_stats["offline_fallback_in_scope"],
             "rewriter_followup_hit_rate": rewriter_acc,
             "category_accuracy": cat_acc
         },

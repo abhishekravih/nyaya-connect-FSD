@@ -178,6 +178,21 @@ All bookings atomically persist these 4 milestones with exact `DECIMAL(10,2)` ac
 
 ---
 
+## 📚 Legal Corpus Coverage (1,551 Indexed Chunks)
+
+| Source | Coverage Scope | Chunks |
+| :--- | :--- | :---: |
+| **Constitution of India** | Preamble, Articles 1–395 (excluding repealed 232, 238, 259, 272), Schedules I–XII | 1,092 |
+| **Consumer Protection Act, 2019 (CPA)** | Full Bare Act (Sections 1–107 across consumer rights, CCPA, District/State/National Commissions, Mediation, Product Liability) | 100 |
+| **Right to Information Act, 2005 (RTI)** | Full Bare Act (Sections 1–31 across CPIO duties, 48-hr life/liberty, Section 8 exemptions, Appeals, Penalties) | 35 |
+| **Bharatiya Nagarik Suraksha Sanhita, 2023 (BNSS)** | Core citizen chapters (Preliminary Sec 1–5, Arrest Sec 35–62, Maintenance Sec 144–147, FIR/Investigation Sec 168–196, Victim Compensation Sec 396, Bail Sec 478–496) | 152 |
+| **Bharatiya Nyaya Sanhita, 2023 (BNS)** | Core citizen chapters (Preliminary Sec 1–13, Private Defence Sec 34–44, Offences against Women/Children Sec 63–99, Body Sec 100–146, Property/Cheating Sec 303–334, Intimidation/Defamation Sec 351–356) | 164 |
+| **Supreme Court Landmark Judgments** | Maneka Gandhi, D.K. Basu, Puttaswamy, Navtej Johar, Vishaka, Arnesh Kumar, Lalita Kumari, Shreya Singhal | 8 |
+
+> **Canonical Request Path:** Browser (`:3000`) → Backend Gateway (`:8000`, `/api/v1/legal-question/stream`, `/api/v1/voice/transcribe`, `/api/v1/health/rag`) → Private RAG Service (`:8001`, guarded by `X-Internal-Service-Key`).
+
+---
+
 ## 🧪 Testing & CI Verification
 
 Run the automated test suite locally:

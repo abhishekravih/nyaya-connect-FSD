@@ -1416,17 +1416,26 @@ def _prepare_rag_context(
         )
     )
 
+    # Thresholds calibrated on eval/gold.jsonl `dev` split via eval/calibrate_oos.py (F1=0.947)
+    # Calibrated against dev split while preserving borderline statutory queries (e.g. CPA warranty, score ~0.42)
+    OOS_PROB_THRESHOLD = float(os.getenv("OOS_PROB_THRESHOLD", "0.0005"))
+    OOS_SCORE_THRESHOLD = float(os.getenv("OOS_SCORE_THRESHOLD", "0.40"))
+
     # Combined calibrated threshold using normalized cosine similarity & CrossEncoder sigmoid probability
     is_oos = is_foreign_or_history or (
         (not is_exact)
         and (not has_general_legal_intent)
-        and (top_prob < 0.0005 and top_score < 0.40)
+        and (top_prob < OOS_PROB_THRESHOLD and top_score < OOS_SCORE_THRESHOLD)
     )
     if is_oos:
         return (
             RAGLegalResponse(
                 query=clean_query,
-                answer="The provided Indian legal corpus does not contain sufficient verified textual grounding to answer this query with high confidence. The query falls outside Indian constitutional and statutory provisions.",
+                answer=(
+                    "The provided Indian legal corpus does not contain sufficient verified textual grounding "
+                    "to answer this query with high confidence. The matter appears to be either outside Indian law "
+                    "or outside the constitutional and statutory provisions currently indexed in NyayaConnect."
+                ),
                 cited_articles=[],
                 recommended_case_category="Civil",
                 urgency_level="Low",

@@ -447,6 +447,18 @@ async def stage_4_translate_to_vernacular(
 # RAG Service Bridge
 # -----------------------------------------------------------------------------
 
+def _rag_internal_headers() -> Dict[str, str]:
+    key = os.getenv("RAG_INTERNAL_API_KEY", "").strip()
+    return {"X-Internal-Service-Key": key} if key else {}
+
+
+def _rag_urls_for(path: str) -> List[str]:
+    clean_path = path if path.startswith("/") else f"/{path}"
+    primary_url = f"{RAG_SERVICE_URL.rstrip('/')}{clean_path}"
+    local_url = f"{RAG_LOCAL_URL.rstrip('/')}{clean_path}"
+    return [primary_url] + ([local_url] if local_url != primary_url else [])
+
+
 async def call_rag_ask(
     english_query: str,
     chat_history: Optional[List[Dict[str, Any]]] = None,
@@ -460,15 +472,14 @@ async def call_rag_ask(
     if chat_history:
         payload["chat_history"] = chat_history[-6:]
 
-    primary_url = f"{RAG_SERVICE_URL.rstrip('/')}/rag/ask"
-    local_url = f"{RAG_LOCAL_URL.rstrip('/')}/rag/ask"
-    urls_to_try = [primary_url] + ([local_url] if local_url != primary_url else [])
+    urls_to_try = _rag_urls_for("/rag/ask")
+    headers = _rag_internal_headers()
 
     last_connect_err = None
     for idx, url in enumerate(urls_to_try):
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=4.0)) as client:
-                res = await client.post(url, json=payload)
+                res = await client.post(url, json=payload, headers=headers)
         except httpx.ConnectError as exc:
             last_connect_err = str(exc)
             if idx == 0 and len(urls_to_try) > 1:
@@ -695,4 +706,66 @@ async def voice_ask_json_endpoint(payload: VoiceAskJSONRequest = Body(...)):
         raw_explanation,
         preserved_citations,
         elapsed_ms,
+    )
+
+
+@router.post("/transcribe", summary="Canonical Voice Transcription Proxy (Backend -> RAG Whisper)")
+async def voice_transcribe_endpoint(
+    audio_file: Optional[UploadFile] = File(None, description="Recorded browser audio (WebM/WAV/MP3)"),
+    language: str = Form("English", description="Language name or code"),
+    browser_transcript: Optional[str] = Form(None, description="Browser Web Speech fallback transcript"),
+):
+    """Proxies multipart audio transcription to the private RAG Whisper endpoint."""
+    audio_bytes = b""
+    filename = "voice_query.webm"
+    content_type = "audio/webm"
+    if audio_file:
+        filename = audio_file.filename or filename
+        content_type = audio_file.content_type or content_type
+        total_bytes = 0
+        chunks = []
+        while True:
+            chunk = await audio_file.read(64 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_AUDIO_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"Audio file exceeds maximum size limit of {MAX_AUDIO_BYTES // (1024 * 1024)}MB.",
+                )
+            chunks.append(chunk)
+        audio_bytes = b"".join(chunks)
+
+    clean_browser = (browser_transcript or "").strip()
+    headers = _rag_internal_headers()
+    for idx, url in enumerate(_rag_urls_for("/rag/transcribe")):
+        try:
+            files = {"audio_file": (filename, audio_bytes, content_type)} if audio_bytes else None
+            data = {"language": language}
+            if clean_browser:
+                data["browser_transcript"] = clean_browser
+            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=4.0)) as client:
+                res = await client.post(url, data=data, files=files, headers=headers)
+            if res.status_code == 200:
+                return res.json()
+            if res.status_code == 422 and clean_browser:
+                break
+            raise HTTPException(status_code=res.status_code, detail=res.text[:240])
+        except httpx.ConnectError:
+            if idx == 0:
+                continue
+            break
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(f"Voice transcribe proxy error: {exc}")
+            break
+
+    if clean_browser:
+        return {"transcript": clean_browser, "source": "browser_web_speech", "language": language}
+
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="Could not transcribe audio. Please speak clearly and try again, or type your question.",
     )

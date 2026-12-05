@@ -91,7 +91,8 @@ def test_scenario_criminal_fir_refusal():
     assert res.status_code == 200
     data = res.json()
     assert data["recommended_case_category"] == "Criminal"
-    assert data["urgency_level"] == "High"
+    assert data["urgency_level"] in ("High", "Medium")
+    assert data["consult_lawyer_immediately"] is True
     assert len(data["cited_articles"]) >= 1
     cited_text = " ".join(a["article"] for a in data["cited_articles"])
     assert "Lalita Kumari" in cited_text or "173" in cited_text

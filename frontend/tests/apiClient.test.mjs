@@ -16,8 +16,8 @@ registerHooks({
   },
 });
 
-process.env.NEXT_PUBLIC_RAG_API_URL = 'http://localhost:8001';
-process.env.NEXT_PUBLIC_USE_MOCKS = 'true';
+process.env.NEXT_PUBLIC_API_BASE_URL = 'http://localhost:8000/api/v1';
+process.env.NEXT_PUBLIC_USE_MOCKS = 'false';
 
 const api = await import('../src/services/apiClient.js');
 
@@ -67,7 +67,7 @@ test('normalizeRagResponse maps and deduplicates RAG payloads cleanly', () => {
   assert.equal(normalized.cited_articles[0].excerpt, 'No person who is arrested...');
 });
 
-test('askLegalQuestion sends sanitized request to /api/v1/rag/ask and rejects <2 chars', async () => {
+test('askLegalQuestion sends sanitized request to /api/v1/legal-question and rejects <2 chars', async () => {
   await assert.rejects(() => api.askLegalQuestion('a'), /at least 2 characters/i);
 
   const originalFetch = globalThis.fetch;
@@ -76,9 +76,9 @@ test('askLegalQuestion sends sanitized request to /api/v1/rag/ask and rejects <2
     calls.push({ url, init: { ...init, body: JSON.parse(init.body) } });
     return new Response(
       JSON.stringify({
-        answer: 'RTI Section 3 grants citizens the right to information.',
-        cited_articles: [{ article: 'RTI Act 2005 Section 3', part: 'Chapter II', exact_quote: 'All citizens shall have the right to information.' }],
-        recommended_case_category: 'Civil',
+        answer_text: 'RTI Section 3 grants citizens the right to information.',
+        cited_articles: [{ article_number: 'RTI Act 2005 Section 3', part: 'Chapter II', exact_quote: 'All citizens shall have the right to information.' }],
+        recommended_category: 'Civil',
         urgency_level: 'Low',
         suggested_action: 'File RTI',
         consult_lawyer_immediately: false,
@@ -93,9 +93,9 @@ test('askLegalQuestion sends sanitized request to /api/v1/rag/ask and rejects <2
       { role: 'user', content: 'Hello' },
     ]);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'http://localhost:8001/api/v1/rag/ask');
+    assert.equal(calls[0].url, 'http://localhost:8000/api/v1/legal-question');
     assert.equal(calls[0].init.body.query, 'RTI application');
-    assert.equal(calls[0].init.body.language, 'hi');
+    assert.equal(calls[0].init.body.lang, 'Hindi');
     assert.deepEqual(calls[0].init.body.chat_history, [{ role: 'user', content: 'Hello' }]);
     assert.equal(res.recommended_category, 'Civil');
     assert.equal(res.cited_articles[0].article_number, 'RTI Act 2005 Section 3');
@@ -104,12 +104,12 @@ test('askLegalQuestion sends sanitized request to /api/v1/rag/ask and rejects <2
   }
 });
 
-test('submitVoiceQuery uploads FormData to /api/v1/rag/transcribe then queries RAG', async () => {
+test('submitVoiceQuery uploads FormData to /api/v1/voice/transcribe then queries backend', async () => {
   const originalFetch = globalThis.fetch;
   const urls = [];
   globalThis.fetch = async (url) => {
     urls.push(url);
-    if (url.endsWith('/rag/transcribe')) {
+    if (url.endsWith('/voice/transcribe')) {
       return new Response(
         JSON.stringify({ transcript: 'What are my rights if arrested?', source: 'groq_whisper', language: 'English' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -117,9 +117,9 @@ test('submitVoiceQuery uploads FormData to /api/v1/rag/transcribe then queries R
     }
     return new Response(
       JSON.stringify({
-        answer: 'Article 22 protects arrested persons.',
-        cited_articles: [{ article: 'Article 22', part: 'Part III', exact_quote: 'No person who is arrested shall be detained...' }],
-        recommended_case_category: 'Criminal',
+        answer_text: 'Article 22 protects arrested persons.',
+        cited_articles: [{ article_number: 'Article 22', part: 'Part III', exact_quote: 'No person who is arrested shall be detained...' }],
+        recommended_category: 'Criminal',
         urgency_level: 'High',
         suggested_action: 'Seek counsel',
         consult_lawyer_immediately: true,
@@ -132,8 +132,8 @@ test('submitVoiceQuery uploads FormData to /api/v1/rag/transcribe then queries R
     const blob = new Blob(['fake-webm-bytes'], { type: 'audio/webm' });
     const result = await api.submitVoiceQuery(blob, 'English', '');
     assert.deepEqual(urls, [
-      'http://localhost:8001/api/v1/rag/transcribe',
-      'http://localhost:8001/api/v1/rag/ask',
+      'http://localhost:8000/api/v1/voice/transcribe',
+      'http://localhost:8000/api/v1/legal-question',
     ]);
     assert.equal(result.source, 'groq_whisper');
     assert.equal(result.transcript, 'What are my rights if arrested?');
@@ -143,20 +143,24 @@ test('submitVoiceQuery uploads FormData to /api/v1/rag/transcribe then queries R
   }
 });
 
-test('checkRagHealth reports groq-live status and handles network outage gracefully', async () => {
+test('checkRagHealth reports groq-live status via backend and handles network outage gracefully', async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
+  globalThis.fetch = async (url) => {
+    assert.equal(url, 'http://localhost:8000/api/v1/health/rag');
+    return new Response(
       JSON.stringify({
-        vector_store: { total_chunks: 1125 },
-        llm_engine: { mode: 'groq-live' },
+        configured: true,
+        connected: true,
+        chunks: 1551,
+        mode: 'groq-live',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
+  };
 
   try {
     const ok = await api.checkRagHealth();
-    assert.deepEqual(ok, { configured: true, connected: true, chunks: 1125, mode: 'groq-live' });
+    assert.deepEqual(ok, { configured: true, connected: true, chunks: 1551, mode: 'groq-live' });
 
     globalThis.fetch = async () => {
       throw new Error('ECONNREFUSED');
@@ -169,17 +173,17 @@ test('checkRagHealth reports groq-live status and handles network outage gracefu
   }
 });
 
-test('askLegalQuestionStream parses chunked SSE status, token, and done frames', async () => {
+test('askLegalQuestionStream parses chunked SSE status, token, and done frames via backend', async () => {
   const originalFetch = globalThis.fetch;
   const encoder = new TextEncoder();
   globalThis.fetch = async (url, init) => {
-    assert.equal(url, 'http://localhost:8001/api/v1/rag/ask/stream');
+    assert.equal(url, 'http://localhost:8000/api/v1/legal-question/stream');
     assert.equal(init.method, 'POST');
     const sseChunks = [
       'event: status\ndata: {"stage":"processing","message":"Searching"}\n\n',
       'event: token\ndata: {"delta":"Article 21 "}\n\n',
       'event: token\ndata: {"delta":"protects life."}\n\n',
-      'event: done\ndata: {"answer":"Article 21 protects life.","cited_articles":[{"article":"Article 21","part":"Part III","exact_quote":"No person shall be deprived of his life or personal liberty"}],"recommended_case_category":"Civil","urgency_level":"High","consult_lawyer_immediately":true,"suggested_action":"File writ"}\n\n',
+      'event: done\ndata: {"answer_text":"Article 21 protects life.","cited_articles":[{"article_number":"Article 21","part":"Part III","exact_quote":"No person shall be deprived of his life or personal liberty"}],"recommended_category":"Civil","urgency_level":"High","consult_lawyer_immediately":true,"suggested_action":"File writ"}\n\n',
     ];
     const stream = new ReadableStream({
       start(controller) {
@@ -208,7 +212,7 @@ test('askLegalQuestionStream parses chunked SSE status, token, and done frames',
     assert.equal(result.recommended_category, 'Civil');
     assert.equal(result.consult_lawyer_immediately, true);
     assert.equal(result.cited_articles[0].article_number, 'Article 21');
-    assert.equal(api.isDemoMarketplace, true);
+    assert.equal(api.isDemoMarketplace, false);
   } finally {
     globalThis.fetch = originalFetch;
   }

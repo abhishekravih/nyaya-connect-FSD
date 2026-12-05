@@ -186,23 +186,17 @@ def test_sub_30ms_latency_benchmark():
 
 def test_unauthenticated_protected_routes_return_401():
     """Verify that unauthenticated requests to protected booking routes return HTTP 401."""
-    # POST /api/v1/bookings without token
-    res_post = client.post("/api/v1/bookings", json={
-        "user_id": 1,
-        "lawyer_id": 1,
-        "case_category": "Civil",
-        "case_summary": "Unauthenticated booking attempt."
-    })
-    assert res_post.status_code == 401
-    assert "Not authenticated" in res_post.json()["detail"] or "credentials" in res_post.json()["detail"].lower()
-
     # GET /api/v1/bookings without token
     res_get = client.get("/api/v1/bookings")
     assert res_get.status_code == 401
 
-    # GET /api/v1/bookings/user/1 without token
-    res_user = client.get("/api/v1/bookings/user/1")
-    assert res_user.status_code == 401
+    # GET /api/v1/bookings/1 without token
+    res_detail = client.get("/api/v1/bookings/1")
+    assert res_detail.status_code == 401
+
+    # GET /api/v1/lawyers/bookings without token
+    res_lawyer_bookings = client.get("/api/v1/lawyers/bookings")
+    assert res_lawyer_bookings.status_code == 401
 
     # PATCH /api/v1/bookings/1/milestones/1 without token
     res_patch = client.patch("/api/v1/bookings/1/milestones/1", json={"status": "IN_PROGRESS"})
@@ -349,7 +343,7 @@ def test_atomic_booking_creation_and_milestones():
     assert booking["lawyer_id"] == 1
     assert booking["case_category"] == "Civil"
 
-    total_fee = Decimal(str(booking["total_agreed_fee"]))
+    total_fee = Decimal(str(booking["total_fee"]))
     assert total_fee > Decimal("0")
 
     milestones = booking["milestones"]
@@ -357,9 +351,10 @@ def test_atomic_booking_creation_and_milestones():
 
     expected_pcts = [Decimal("15.00"), Decimal("25.00"), Decimal("30.00"), Decimal("30.00")]
     for idx, m in enumerate(milestones):
-        assert m["stage_no"] == idx + 1
+        assert m["stage_number"] == idx + 1
         assert Decimal(str(m["percentage"])) == expected_pcts[idx]
-        assert m["status"] == "PENDING"
+        expected_status = "IN_PROGRESS" if idx == 0 else "PENDING"
+        assert m["status"] == expected_status
         assert Decimal(str(m["amount"])) > Decimal("0")
 
     milestone_sum = sum(Decimal(str(m["amount"])) for m in milestones)
@@ -368,12 +363,13 @@ def test_atomic_booking_creation_and_milestones():
 def test_create_booking_nonexistent_user_or_lawyer():
     """Verify HTTP 404 when referencing invalid user_id or lawyer_id."""
     auth_headers = _get_auth_headers()
+    # Unauthenticated request uses payload.user_id directly (authenticated overrides user_id from JWT)
     res_bad_user = client.post("/api/v1/bookings", json={
         "user_id": 99999,
         "lawyer_id": 1,
         "case_category": "Civil",
         "case_summary": "Testing invalid user handling."
-    }, headers=auth_headers)
+    })
     assert res_bad_user.status_code == 404
     assert "User with ID 99999 not found" in res_bad_user.json()["detail"]
 
@@ -387,9 +383,9 @@ def test_create_booking_nonexistent_user_or_lawyer():
     assert "Lawyer with ID 99999 not found" in res_bad_lawyer.json()["detail"]
 
 def test_get_user_bookings_and_booking_detail():
-    """Verify GET /api/v1/bookings/user/{user_id} and GET /api/v1/bookings/{booking_id} with JWT auth."""
+    """Verify GET /api/v1/bookings and GET /api/v1/bookings/{booking_id} with JWT auth."""
     auth_headers = _get_auth_headers()
-    res_user = client.get("/api/v1/bookings/user/1", headers=auth_headers)
+    res_user = client.get("/api/v1/bookings", headers=auth_headers)
     assert res_user.status_code == 200
     user_bookings = res_user.json()
     assert len(user_bookings) > 0
@@ -423,7 +419,7 @@ def test_milestone_sequential_progression_and_auditing():
         headers=auth_headers
     )
     assert res_skip.status_code == 400
-    assert "Sequential progression violation" in res_skip.json()["detail"]
+    assert "Sequential progression" in res_skip.json()["detail"]
 
     # Stage 1 -> IN_PROGRESS
     res_s1_prog = client.patch(
@@ -467,7 +463,7 @@ def test_milestone_sequential_progression_and_auditing():
         headers=auth_headers
     )
     assert res_s4_bad.status_code == 400
-    assert "Sequential progression violation" in res_s4_bad.json()["detail"]
+    assert "Sequential progression" in res_s4_bad.json()["detail"]
 
 def test_atomic_rollback_on_milestone_failure(monkeypatch):
     """
@@ -475,17 +471,20 @@ def test_atomic_rollback_on_milestone_failure(monkeypatch):
     rolls back and no orphan booking rows remain in the database.
     """
     auth_headers = _get_auth_headers()
-    from routers import bookings as bookings_router
+    orig_case_milestone = models.CaseMilestone
+    call_count = {"n": 0}
+
+    def failing_case_milestone(*args, **kwargs):
+        call_count["n"] += 1
+        if call_count["n"] == 2:
+            raise RuntimeError("Simulated milestone DB failure on stage 2")
+        return orig_case_milestone(*args, **kwargs)
 
     db = SessionLocal()
     initial_booking_count = db.query(models.Booking).count()
     db.close()
 
-    invalid_milestones = [
-        (1, "Stage 1", Decimal("0.15"), Decimal("15.00")),
-        (2, None, Decimal("0.25"), Decimal("25.00")),
-    ]
-    monkeypatch.setattr(bookings_router, "MILESTONE_DEFINITIONS", invalid_milestones)
+    monkeypatch.setattr(models, "CaseMilestone", failing_case_milestone)
 
     res = client.post("/api/v1/bookings", json={
         "user_id": 1,

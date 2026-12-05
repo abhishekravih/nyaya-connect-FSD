@@ -5,6 +5,7 @@ Multi-Turn Chat History Rewriting, and Teammate Dual-Contract Compatibility.
 """
 
 import os
+import hmac
 import time
 import json
 import sqlite3
@@ -89,20 +90,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Reviewer Requirement 7: Rate limiting & Request Timeout
+# Rate limiting, trusted proxy, internal service auth & Request Timeout
 REQUEST_TIMEOUT_SECONDS = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "30.0"))
 RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+TRUSTED_PROXY_IPS = {
+    ip.strip()
+    for ip in os.getenv("TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",")
+    if ip.strip()
+}
 _client_request_history: Dict[str, List[float]] = defaultdict(list)
 _rate_limit_lock = threading.Lock()
 
+
 @app.middleware("http")
 async def rate_limit_and_timeout_middleware(request: Request, call_next):
-    # Reviewer Item 7: Rate limit (60 requests/minute per client IP, proxy-aware)
+    # Enforce internal service key on protected RAG POST routes when configured
+    expected_internal_key = os.getenv("RAG_INTERNAL_API_KEY", "").strip()
+    if (
+        expected_internal_key
+        and request.method == "POST"
+        and request.url.path.startswith("/api/v1/rag/")
+    ):
+        provided = request.headers.get("x-internal-service-key", "").strip()
+        if not provided or not hmac.compare_digest(provided, expected_internal_key):
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Unauthorized: missing or invalid X-Internal-Service-Key."},
+            )
+
+    # Rate limit (60 requests/minute per client IP; trust X-Forwarded-For only from trusted proxies)
+    peer_ip = request.client.host if request.client else "unknown"
     forwarded_for = request.headers.get("x-forwarded-for", "").strip()
     client_ip = (
         forwarded_for.split(",")[0].strip()
-        if forwarded_for
-        else (request.client.host if request.client else "unknown")
+        if (forwarded_for and peer_ip in TRUSTED_PROXY_IPS)
+        else peer_ip
     )
     now = time.time()
     

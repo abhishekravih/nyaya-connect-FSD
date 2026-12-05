@@ -115,7 +115,7 @@ async def test_rag_bridge_does_not_retry_on_429_or_500():
             return self
         async def __aexit__(self, *args):
             return False
-        async def post(self, url, json=None):
+        async def post(self, url, json=None, headers=None):
             nonlocal calls
             calls += 1
             return httpx.Response(429, text="Rate limited")
@@ -200,3 +200,71 @@ def test_orchestrator_handles_database_error_truthfully():
             })
             assert res.status_code == 500
             assert "database failed" in res.json()["detail"].lower()
+
+
+def test_legal_question_stream_proxy_attaches_lawyers_and_internal_key(monkeypatch):
+    """Verify canonical browser -> backend -> RAG SSE proxy forwards internal key and enriches done frame."""
+    import json
+    monkeypatch.setenv("RAG_INTERNAL_API_KEY", "unit-test-internal-key")
+    captured_headers = {}
+
+    class FakeStreamResponse:
+        status_code = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def aiter_text(self):
+            yield 'event: token\ndata: {"token": "Under Article 21 "}\n\n'
+            yield 'event: done\ndata: ' + json.dumps({
+                "recommended_case_category": "Civil",
+                "explanation": "Under Article 21, life and personal liberty are protected.",
+                "urgency_level": "Low",
+                "consult_lawyer_immediately": False,
+                "cited_articles": [],
+            }) + "\n\n"
+
+    class FakeStreamClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        def stream(self, method, url, json=None, headers=None):
+            captured_headers.update(headers or {})
+            return FakeStreamResponse()
+
+    with patch("main.httpx.AsyncClient", FakeStreamClient):
+        res = client.post("/api/v1/legal-question/stream", json={
+            "query": "What is Article 21?",
+            "chat_history": [],
+        })
+        assert res.status_code == 200
+        assert captured_headers.get("X-Internal-Service-Key") == "unit-test-internal-key"
+        assert "event: token" in res.text
+        assert "event: done" in res.text
+        assert "recommended_lawyers" in res.text
+
+
+def test_health_rag_proxy_returns_status():
+    """Verify GET /api/v1/health/rag proxies RAG readiness through backend."""
+    class FakeHealthClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url):
+            return httpx.Response(200, json={
+                "vector_store": {"total_chunks": 1551},
+                "llm_engine": {"mode": "groq"},
+            })
+
+    with patch("main.httpx.AsyncClient", FakeHealthClient):
+        res = client.get("/api/v1/health/rag")
+        assert res.status_code == 200
+        assert res.json()["connected"] is True
+        assert res.json()["chunks"] == 1551
+        assert res.json()["mode"] == "groq"

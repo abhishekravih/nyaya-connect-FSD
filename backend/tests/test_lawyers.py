@@ -115,8 +115,17 @@ def test_direct_booking_api_endpoint():
     assert data["booking_id"] > 0
     assert len(data["milestone_schedule"]) == 4
 
-    # Authenticate as Priya and verify scoped bookings
-    token = create_access_token({"sub": "client_9876543210@nyayaconnect.in", "role": "client"})
+    # Authenticate as the persisted booking owner and verify scoped bookings
+    db = SessionLocal()
+    try:
+        persisted = db.query(models.Booking).filter(models.Booking.booking_id == data["booking_id"]).first()
+        assert persisted is not None and persisted.user is not None
+        user_email = persisted.user.email
+        user_id = persisted.user_id
+    finally:
+        db.close()
+
+    token = create_access_token({"sub": user_email, "user_id": user_id, "role": "CLIENT"})
     b_res = client.get("/api/v1/lawyers/bookings", headers={"Authorization": f"Bearer {token}"})
     assert b_res.status_code == 200
     bookings = b_res.json()

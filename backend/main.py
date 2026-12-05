@@ -17,11 +17,12 @@ _parent_dir = os.path.dirname(_current_dir)
 if _parent_dir not in sys.path:
     sys.path.insert(0, _parent_dir)
 
+import json
 import logging
 import httpx
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 # Configure structured logging
 logging.basicConfig(
@@ -163,6 +164,153 @@ async def legal_question_compatibility(payload: LegalQuestionBridgeRequest):
         "is_out_of_scope": res.is_out_of_scope,
         "recommended_lawyers": [l.model_dump() for l in res.recommended_lawyers],
     }
+
+
+@app.post("/api/v1/legal-question/stream", tags=["Frontend Compatibility"])
+@app.post("/legal-question/stream", tags=["Frontend Compatibility"])
+async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
+    """
+    Canonical SSE streaming endpoint: browser -> backend -> private RAG service.
+    Forwards status & token events live and enriches the final `done` frame with verified
+    lawyers from SQLite/MySQL.
+    """
+    try:
+        from routers.voice_bridge import (
+            _rag_urls_for,
+            _rag_internal_headers,
+            stage_3_translate_to_english,
+            stage_4_translate_to_vernacular,
+        )
+        from routers.orchestrator import _extract_articles_from_rag, resolve_case_category
+        from database import get_lawyers_by_category_db
+    except ImportError:
+        from backend.routers.voice_bridge import (
+            _rag_urls_for,
+            _rag_internal_headers,
+            stage_3_translate_to_english,
+            stage_4_translate_to_vernacular,
+        )
+        from backend.routers.orchestrator import _extract_articles_from_rag, resolve_case_category
+        from backend.database import get_lawyers_by_category_db
+
+    lang_code = resolve_compat_language(payload.lang)
+    short_lang = lang_code.split("-")[0] if lang_code else "en"
+
+    async def _sse_proxy():
+        query_for_rag = payload.query
+        if not lang_code.startswith("en"):
+            try:
+                query_for_rag = await stage_3_translate_to_english(payload.query, lang_code)
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
+                return
+
+        rag_payload = {
+            "query": query_for_rag,
+            "language": short_lang,
+            "chat_history": (payload.chat_history or [])[-6:],
+            "top_k": 4,
+        }
+        headers = _rag_internal_headers()
+        stream_urls = _rag_urls_for("/rag/ask/stream")
+
+        for idx, url in enumerate(stream_urls):
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=4.0)) as client:
+                    async with client.stream("POST", url, json=rag_payload, headers=headers) as res:
+                        if res.status_code != 200:
+                            err_body = (await res.aread()).decode("utf-8", errors="ignore")[:240]
+                            yield f"event: error\ndata: {json.dumps({'detail': f'RAG error ({res.status_code}): {err_body}'})}\n\n"
+                            return
+
+                        buffer = ""
+                        async for chunk in res.aiter_text():
+                            buffer += chunk
+                            parts = buffer.split("\n\n")
+                            buffer = parts.pop()
+                            for frame in parts:
+                                if not frame.strip():
+                                    continue
+                                ev_name = "message"
+                                data_lines = []
+                                for ln in frame.splitlines():
+                                    if ln.startswith("event:"):
+                                        ev_name = ln[6:].strip()
+                                    elif ln.startswith("data:"):
+                                        data_lines.append(ln[5:].strip())
+                                if ev_name != "done" or not data_lines:
+                                    yield frame + "\n\n"
+                                    continue
+
+                                raw_done = json.loads("\n".join(data_lines))
+                                category = resolve_case_category(raw_done.get("recommended_case_category") or "Civil")
+                                answer_txt = raw_done.get("answer") or raw_done.get("explanation") or ""
+                                if not lang_code.startswith("en") and answer_txt:
+                                    try:
+                                        answer_txt, _ = await stage_4_translate_to_vernacular(answer_txt, lang_code)
+                                    except Exception:
+                                        pass
+                                try:
+                                    lawyers = await get_lawyers_by_category_db(category)
+                                except Exception:
+                                    lawyers = []
+                                articles = [a.model_dump() for a in _extract_articles_from_rag(raw_done)]
+                                enriched = {
+                                    "answer_text": answer_txt,
+                                    "answer": answer_txt,
+                                    "cited_articles": articles,
+                                    "recommended_category": category,
+                                    "recommended_case_category": category,
+                                    "urgency_level": raw_done.get("urgency_level") or "Low",
+                                    "consult_lawyer_immediately": bool(raw_done.get("consult_lawyer_immediately")),
+                                    "suggested_action": raw_done.get("suggested_action") or "",
+                                    "disclaimer": raw_done.get("disclaimer") or "",
+                                    "prompt_injection_detected": bool(raw_done.get("prompt_injection_detected")),
+                                    "is_out_of_scope": bool(raw_done.get("is_out_of_scope")),
+                                    "execution_time_seconds": raw_done.get("execution_time_seconds"),
+                                    "recommended_lawyers": lawyers,
+                                }
+                                yield f"event: done\ndata: {json.dumps(enriched, ensure_ascii=False)}\n\n"
+                        return
+            except httpx.ConnectError:
+                if idx == 0 and len(stream_urls) > 1:
+                    continue
+                yield f"event: error\ndata: {json.dumps({'detail': 'RAG engine unreachable from backend gateway.'})}\n\n"
+                return
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
+                return
+
+    return StreamingResponse(
+        _sse_proxy(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/v1/health/rag", tags=["Health & Diagnostics"])
+async def health_rag_proxy():
+    """Canonical RAG status probe routed through backend so browsers need no direct :8001 access."""
+    try:
+        from routers.voice_bridge import _rag_urls_for
+    except ImportError:
+        from backend.routers.voice_bridge import _rag_urls_for
+
+    for url in _rag_urls_for("/rag/health"):
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                res = await client.get(url)
+            if res.status_code == 200:
+                data = res.json()
+                return {
+                    "configured": True,
+                    "connected": True,
+                    "chunks": data.get("vector_store", {}).get("total_chunks"),
+                    "mode": data.get("llm_engine", {}).get("mode", "rag"),
+                }
+        except Exception:
+            continue
+    return {"configured": True, "connected": False, "error": "RAG service unreachable"}
 
 @app.post("/api/v1/voice-query", tags=["Frontend Compatibility"])
 @app.post("/voice-query", tags=["Frontend Compatibility"])

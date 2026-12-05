@@ -16,6 +16,7 @@ import {
   askLegalQuestion,
   askLegalQuestionStream,
   checkRagHealth,
+  isDemoMarketplace,
   isRagConfigured,
   submitVoiceQuery,
 } from '../services/apiClient';
@@ -73,7 +74,7 @@ export default function ChatWindow() {
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(CHAT_STORAGE_KEY);
+      const saved = sessionStorage.getItem(CHAT_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
@@ -92,7 +93,7 @@ export default function ChatWindow() {
         }
       }
     } catch {
-      // ignore corrupted localStorage
+      // ignore corrupted sessionStorage
     } finally {
       setHydrated(true);
     }
@@ -104,7 +105,7 @@ export default function ChatWindow() {
       const persistable = messages
         .filter((m) => !m.streaming)
         .map(({ streaming, ...rest }) => rest);
-      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(persistable.slice(-24)));
+      sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(persistable.slice(-24)));
     } catch {
       // ignore storage quota failures
     }
@@ -146,7 +147,7 @@ export default function ChatWindow() {
     setBusy(false);
     setChatSummary('');
     try {
-      localStorage.removeItem(CHAT_STORAGE_KEY);
+      sessionStorage.removeItem(CHAT_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -289,6 +290,11 @@ export default function ChatWindow() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isDemoMarketplace && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-200">
+                Demo mode
+              </span>
+            )}
             {isRagConfigured && (
               <span
                 className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
@@ -318,7 +324,7 @@ export default function ChatWindow() {
                         ? ' · Gemini'
                         : ''
                     }${ragStatus.chunks ? ` · ${ragStatus.chunks} provisions` : ''}`
-                  : 'RAG offline (port 8001)'}
+                  : 'RAG offline'}
               </span>
             )}
             {messages.length > 0 && (
@@ -333,10 +339,11 @@ export default function ChatWindow() {
             )}
           </div>
         </div>
-        <p className="mt-3 max-w-xl text-sm leading-6 text-text-muted">
+        <p className="mt-3 max-w-2xl text-sm leading-6 text-text-muted">
           Ask a question about your rights under Indian law. Responses are
           grounded via ChromaDB retrieval and are informational, not formal
-          legal advice.
+          legal advice. Chats are kept in your current browser tab session only
+          and clear automatically when you close the tab.
         </p>
       </header>
 
