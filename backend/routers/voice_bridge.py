@@ -363,24 +363,26 @@ def restore_all_citations(translated_text: str, token_map: Dict[str, str], origi
     return restored, all_preserved
 
 def strip_markers(text: str, strip_edges: bool = True) -> str:
-    """BUG A: Single canonical marker stripper for backend before & after translation."""
+    """BUG A & B31: Single canonical marker stripper for backend before & after translation."""
     if not text:
         return text
     cleaned = re.sub(
-        r"([\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))",
+        r"([\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+))",
         r"\1 ",
         text,
         flags=re.I,
     )
     cleaned = re.sub(
-        r"\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]]"
-        r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])*",
+        r"\s*[\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+"
+        r"(?:\s*(?:,|;|[-–—]|\.{2,3}|to|and|or|&|से|और|ಮತ್ತು|ರಿಂದ)\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+)*\s*[\)\]]"
+        r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+"
+        r"(?:\s*(?:,|;|[-–—]|\.{2,3}|to|and|or|&|से|और|ಮತ್ತು|ರಿಂದ)\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+)*\s*[\)\]])*",
         "",
         cleaned,
         flags=re.I,
     )
     cleaned = re.sub(
-        r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
+        r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?:?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
         "",
         cleaned,
         flags=re.I,
@@ -388,11 +390,17 @@ def strip_markers(text: str, strip_edges: bool = True) -> str:
     cleaned = re.sub(r"\bP\d+-S\d+\b", "", cleaned, flags=re.I)
     cleaned = re.sub(r"(?:^|(?<=\s))[;,–—-]+\s*(?=[\(\[])", "", cleaned)
     cleaned = re.sub(r"^\s*[;,–—-]+\s*", "", cleaned)
+    cleaned = re.sub(r"(?<=[\(\[])\s*[,;–—-]+\s*", "", cleaned)
     cleaned = re.sub(r"\s*[,;–—-]+\s*(?=[)\]])", "", cleaned)
-    cleaned = re.sub(r"\(\s*\)|\[\s*\]", "", cleaned)
-    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\(\s*[,;–—-]*\s*\)|\[\s*[,;–—-]*\s*\]", "", cleaned)
+    cleaned = re.sub(r",\s*,+", ",", cleaned)
+    cleaned = re.sub(r",\s*([.?!;।])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]+([.,;:!?।])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-    return cleaned.strip() if strip_edges else cleaned
+    if strip_edges:
+        cleaned = re.sub(r"\s*,\s*$", "", cleaned)
+        return cleaned.strip()
+    return cleaned
 
 
 async def stage_4_translate_to_vernacular(
@@ -467,7 +475,7 @@ async def stage_4_translate_to_vernacular(
     # Fallback when reverse translation provider is not active:
     # Safely return the English explanation with preserved citations rather than crashing or faking
     if not raw_translated:
-        return english_explanation, original_citations
+        return strip_markers(english_explanation), original_citations
 
     # Restore every citation into the translated text and strip any translated markers
     final_text, _ = restore_all_citations(raw_translated, token_map, original_citations)
@@ -573,12 +581,13 @@ def _build_voice_articles(rag_result: Dict[str, Any]) -> List[ArticleCitation]:
             part = art.get("part") or ""
             quote = art.get("exact_quote") or art.get("excerpt") or art.get("relevance_summary") or ""
             title = art.get("title") or (legacy[idx].get("title") if idx < len(legacy) else "") or part or art_num
+            clean_quote = strip_markers(quote)
             out.append(ArticleCitation(
                 article_number=art_num,
                 part=part,
                 title=title,
-                relevance_summary=quote or f"Grounded provision under {art_num}",
-                exact_quote=quote,
+                relevance_summary=clean_quote or f"Grounded provision under {art_num}",
+                exact_quote=clean_quote,
             ))
         return out
     return [ArticleCitation(**art) for art in legacy]
@@ -594,7 +603,14 @@ def _build_voice_response(
     raw_explanation: str,
     preserved_citations: List[str],
     elapsed_ms: float,
+    translated_action: Optional[str] = None,
 ) -> VoiceAskResponse:
+    clean_translated = strip_markers(translated_explanation or "")
+    clean_raw = strip_markers(raw_explanation or "")
+    clean_action = strip_markers(
+        translated_action if translated_action is not None else (rag_result.get("suggested_action") or "")
+    )
+    clean_disclaimer = strip_markers(rag_result.get("disclaimer") or "")
     return VoiceAskResponse(
         success=True,
         source_language=valid_lang,
@@ -605,10 +621,10 @@ def _build_voice_response(
         recommended_case_category=rag_result.get("recommended_case_category", "Consumer"),
         urgency_level=rag_result.get("urgency_level") or "Low",
         consult_lawyer_immediately=bool(rag_result.get("consult_lawyer_immediately")),
-        suggested_action=rag_result.get("suggested_action") or "",
-        disclaimer=rag_result.get("disclaimer") or "",
-        translated_explanation=translated_explanation,
-        original_english_explanation=raw_explanation,
+        suggested_action=clean_action,
+        disclaimer=clean_disclaimer,
+        translated_explanation=clean_translated,
+        original_english_explanation=clean_raw,
         preserved_citations=preserved_citations,
         pipeline_latency_ms=elapsed_ms,
     )
@@ -660,11 +676,18 @@ async def voice_ask_endpoint(
     # Query RAG engine
     rag_result = await query_rag_engine(english_query)
     raw_explanation = rag_result.get("explanation") or rag_result.get("answer") or ""
+    raw_action = rag_result.get("suggested_action") or ""
 
-    # Stage 4: Reverse translation with citation preservation
+    # Stage 4: Reverse translation with citation preservation + post-translation marker stripping
     translated_explanation, preserved_citations = await stage_4_translate_to_vernacular(
         raw_explanation, valid_lang
     )
+    translated_action = raw_action
+    if raw_action and not valid_lang.startswith("en") and not any("\u0900" <= ch <= "\u0d7f" for ch in raw_action):
+        try:
+            translated_action, _ = await stage_4_translate_to_vernacular(raw_action, valid_lang)
+        except Exception:
+            translated_action = raw_action
 
     elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
@@ -678,6 +701,7 @@ async def voice_ask_endpoint(
         raw_explanation,
         preserved_citations,
         elapsed_ms,
+        translated_action=translated_action,
     )
 
 @router.post("/ask-json", response_model=VoiceAskResponse, summary="Vernacular Voice Pipeline JSON Alternative")
@@ -719,10 +743,17 @@ async def voice_ask_json_endpoint(payload: VoiceAskJSONRequest = Body(...)):
     english_query = await stage_3_translate_to_english(vernacular_text, valid_lang)
     rag_result = await query_rag_engine(english_query)
     raw_explanation = rag_result.get("explanation") or rag_result.get("answer") or ""
+    raw_action = rag_result.get("suggested_action") or ""
 
     translated_explanation, preserved_citations = await stage_4_translate_to_vernacular(
         raw_explanation, valid_lang
     )
+    translated_action = raw_action
+    if raw_action and not valid_lang.startswith("en") and not any("\u0900" <= ch <= "\u0d7f" for ch in raw_action):
+        try:
+            translated_action, _ = await stage_4_translate_to_vernacular(raw_action, valid_lang)
+        except Exception:
+            translated_action = raw_action
 
     elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
@@ -736,6 +767,7 @@ async def voice_ask_json_endpoint(payload: VoiceAskJSONRequest = Body(...)):
         raw_explanation,
         preserved_citations,
         elapsed_ms,
+        translated_action=translated_action,
     )
 
 

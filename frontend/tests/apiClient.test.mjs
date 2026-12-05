@@ -332,3 +332,14 @@ test('BUG A & E: stripMarkers removes all leaked marker patterns across EN/HI/KN
   const delta = api.stripMarkers('rights (P1-S2) ', false);
   assert.equal(delta, 'rights ');
 });
+
+test('B31: stripMarkers handles no-space comma lists and removes empty brackets & dangling commas', () => {
+  const s1 = api.stripMarkers('ಬಂಧನದ ಹಕ್ಕುಗಳು, (P4-S2,P4-S3,P4-S4), ಮತ್ತು (P1-S1) ಸಹ ಇದೆ.');
+  assert.equal(s1, 'ಬಂಧನದ ಹಕ್ಕುಗಳು, ಮತ್ತು ಸಹ ಇದೆ.');
+
+  const s2 = api.stripMarkers('ಸೂಚನೆ ಅನ್ವಯಿಸುತ್ತದೆ (P2-S1,P2-S3).');
+  assert.equal(s2, 'ಸೂಚನೆ ಅನ್ವಯಿಸುತ್ತದೆ.');
+
+  const s3 = api.stripMarkers('Article 22 (Article 22,P4-S2,P4-S3,P4-S4) ಇದೆ.');
+  assert.equal(s3, 'Article 22 (Article 22) ಇದೆ.');
+});

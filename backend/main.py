@@ -277,15 +277,21 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
                                 category = resolve_case_category(raw_done.get("recommended_case_category") or "Civil")
                                 answer_txt = strip_markers(raw_done.get("answer") or raw_done.get("explanation") or "")
                                 action_txt = strip_markers(raw_done.get("suggested_action") or "")
-                                if not lang_code.startswith("en") and answer_txt:
-                                    # Only run gateway reverse translation if answer is still Latin/English
-                                    has_indic = any("\u0900" <= ch <= "\u0d7f" for ch in answer_txt)
-                                    if not has_indic:
+                                disclaimer_txt = strip_markers(raw_done.get("disclaimer") or "")
+                                if not lang_code.startswith("en"):
+                                    # Only run gateway reverse translation if text is still Latin/English
+                                    if answer_txt and not any("\u0900" <= ch <= "\u0d7f" for ch in answer_txt):
                                         try:
                                             answer_txt, _ = await stage_4_translate_to_vernacular(answer_txt, lang_code)
-                                            answer_txt = strip_markers(answer_txt)
                                         except Exception:
                                             pass
+                                    answer_txt = strip_markers(answer_txt)
+                                    if action_txt and not any("\u0900" <= ch <= "\u0d7f" for ch in action_txt):
+                                        try:
+                                            action_txt, _ = await stage_4_translate_to_vernacular(action_txt, lang_code)
+                                        except Exception:
+                                            pass
+                                    action_txt = strip_markers(action_txt)
                                 try:
                                     lawyers = await get_lawyers_by_category_db(category)
                                 except Exception:
@@ -300,7 +306,7 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
                                     "urgency_level": raw_done.get("urgency_level") or "Low",
                                     "consult_lawyer_immediately": bool(raw_done.get("consult_lawyer_immediately")),
                                     "suggested_action": action_txt,
-                                    "disclaimer": raw_done.get("disclaimer") or "",
+                                    "disclaimer": disclaimer_txt,
                                     "prompt_injection_detected": bool(raw_done.get("prompt_injection_detected")),
                                     "is_out_of_scope": bool(raw_done.get("is_out_of_scope")),
                                     "is_greeting": bool(raw_done.get("is_greeting")),
@@ -353,9 +359,9 @@ async def health_rag_proxy():
 @app.post("/voice-query", tags=["Frontend Compatibility"])
 async def voice_query_compatibility(payload: dict):
     try:
-        from routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest
+        from routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest, strip_markers
     except ImportError:
-        from backend.routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest
+        from backend.routers.voice_bridge import voice_ask_json_endpoint, VoiceAskJSONRequest, strip_markers
 
     blob = payload.get("blob", "")
     lang = payload.get("lang", "English")
@@ -369,14 +375,20 @@ async def voice_query_compatibility(payload: dict):
     ))
     res_dict = voice_res.model_dump()
     res_dict["transcript"] = voice_res.transcribed_vernacular_text
+    clean_answer = strip_markers(voice_res.translated_explanation or voice_res.original_english_explanation or "")
+    clean_action = strip_markers(voice_res.suggested_action or "")
+    clean_disclaimer = strip_markers(voice_res.disclaimer or "")
+    res_dict["translated_explanation"] = clean_answer
+    res_dict["suggested_action"] = clean_action
+    res_dict["disclaimer"] = clean_disclaimer
     res_dict["rag_response"] = {
-        "answer_text": voice_res.translated_explanation or voice_res.original_english_explanation,
+        "answer_text": clean_answer,
         "cited_articles": [a.model_dump() for a in voice_res.constitutional_articles],
         "recommended_category": voice_res.recommended_case_category,
         "urgency_level": voice_res.urgency_level,
         "consult_lawyer_immediately": voice_res.consult_lawyer_immediately,
-        "suggested_action": voice_res.suggested_action,
-        "disclaimer": voice_res.disclaimer,
+        "suggested_action": clean_action,
+        "disclaimer": clean_disclaimer,
     }
     return res_dict
 

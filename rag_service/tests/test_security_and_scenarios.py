@@ -855,3 +855,25 @@ def test_bug_d_llm_failure_never_dumps_chunks_and_bad_translation_aborts(monkeyp
     assert any("\u0c80" <= ch <= "\u0cff" for ch in early.answer)
 
 
+def test_b31_strip_markers_no_space_commas_and_dangling_commas():
+    """B31: Strips '(P4-S2,P4-S3,P4-S4)', '(P1-S1)', '(P2-S1,P2-S3)' inside brackets and removes empty brackets & dangling commas."""
+    import re
+    from rag_chain import strip_markers
+
+    cases = [
+        ("ಬಂಧನದ ಹಕ್ಕುಗಳು ಅನ್ವಯಿಸುತ್ತವೆ (P4-S2,P4-S3,P4-S4).", "ಬಂಧನದ ಹಕ್ಕುಗಳು ಅನ್ವಯಿಸುತ್ತವೆ."),
+        ("ಅಧಿಕಾರಗಳು (P1-S1) ಇವೆ.", "ಅಧಿಕಾರಗಳು ಇವೆ."),
+        ("ಸೂಚನೆ ಅನ್ವಯಿಸುತ್ತದೆ (P2-S1,P2-S3).", "ಸೂಚನೆ ಅನ್ವಯಿಸುತ್ತದೆ."),
+        ("ಹಕ್ಕುಗಳಿವೆ, (P4-S2,P4-S3,P4-S4), ಮತ್ತು (P1-S1) ಸಹ ಇದೆ.", "ಹಕ್ಕುಗಳಿವೆ, ಮತ್ತು ಸಹ ಇದೆ."),
+        ("ಬಂಧನದ ನಿಯಮಗಳು, (P2-S1,P2-S3).", "ಬಂಧನದ ನಿಯಮಗಳು."),
+        ("Article 22 (Article 22,P4-S2,P4-S3,P4-S4) (P2-S1,P2-S3, Clause (1)) ಇದೆ.", "Article 22 (Article 22) (Clause (1)) ಇದೆ."),
+    ]
+    for raw, expected in cases:
+        out = strip_markers(raw)
+        assert not re.search(r"P\d+-S\d+", out)
+        assert "()" not in out and "[]" not in out
+        assert ",," not in out
+        assert out == expected
+
+
+

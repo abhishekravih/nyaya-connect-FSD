@@ -1203,12 +1203,14 @@ def verify_prose_citations(answer: str, docs: List[Dict[str, Any]]) -> Tuple[str
 
 
 _MARKER_CHAIN_RE = re.compile(
-    r"\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]]"
-    r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])*",
+    r"\s*[\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+"
+    r"(?:\s*(?:,|;|[-–—]|\.{2,3}|to|and|or|&|से|और|ಮತ್ತು|ರಿಂದ)\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+)*\s*[\)\]]"
+    r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+"
+    r"(?:\s*(?:,|;|[-–—]|\.{2,3}|to|and|or|&|से|और|ಮತ್ತು|ರಿಂದ)\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+)*\s*[\)\]])*",
     re.I,
 )
 _MARKER_INSIDE_OR_BARE_RE = re.compile(
-    r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
+    r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?:?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
     re.I,
 )
 
@@ -1216,13 +1218,14 @@ _MARKER_INSIDE_OR_BARE_RE = re.compile(
 def strip_markers(text: str, strip_edges: bool = True) -> str:
     """
     Single canonical marker stripper: removes P\\d+-S\\d+ markers everywhere
-    (lists, ranges with any connector word/script, inside larger brackets, after dashes),
-    plus leftover empty brackets, dangling dashes/semicolons, and double spaces.
+    (with or without spaces around commas, lists, ranges with any connector word/script,
+    inside larger brackets, after dashes), plus leftover empty brackets,
+    dangling commas/dashes/semicolons, and double spaces.
     """
     if not text:
         return text
     cleaned = re.sub(
-        r"([\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))",
+        r"([\(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+))",
         r"\1 ",
         text,
         flags=re.I,
@@ -1234,14 +1237,20 @@ def strip_markers(text: str, strip_edges: bool = True) -> str:
     # Clean dangling separators left before '(' (e.g. '(P2-S2); (ii)' -> '(ii)') or at start
     cleaned = re.sub(r"(?:^|(?<=\s))[;,–—-]+\s*(?=[\(\[])", "", cleaned)
     cleaned = re.sub(r"^\s*[;,–—-]+\s*", "", cleaned)
-    # Clean dangling separators before ')' or ']' (e.g. '(Article 22, Clause (1) – )')
+    # Clean dangling separators inside '(' / '[' or before ')' / ']' and remove empty brackets
+    cleaned = re.sub(r"(?<=[\(\[])\s*[,;–—-]+\s*", "", cleaned)
     cleaned = re.sub(r"\s*[,;–—-]+\s*(?=[)\]])", "", cleaned)
-    # Clean empty brackets
-    cleaned = re.sub(r"\(\s*\)|\[\s*\]", "", cleaned)
-    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\(\s*[,;–—-]*\s*\)|\[\s*[,;–—-]*\s*\]", "", cleaned)
+    # Collapse dangling/duplicate commas left around removed markers
+    cleaned = re.sub(r",\s*,+", ",", cleaned)
+    cleaned = re.sub(r",\s*([.?!;।])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]+([.,;:!?।])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r" *\n *", "\n", cleaned)
-    return cleaned.strip() if strip_edges else cleaned
+    if strip_edges:
+        cleaned = re.sub(r"\s*,\s*$", "", cleaned)
+        return cleaned.strip()
+    return cleaned
 
 
 # Backwards-compatible alias

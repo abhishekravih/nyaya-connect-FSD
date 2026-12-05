@@ -31,6 +31,7 @@ try:
         call_rag_ask,
         stage_3_translate_to_english,
         stage_4_translate_to_vernacular,
+        strip_markers,
         SUPPORTED_LANGUAGES,
     )
 except ImportError:
@@ -39,6 +40,7 @@ except ImportError:
         call_rag_ask,
         stage_3_translate_to_english,
         stage_4_translate_to_vernacular,
+        strip_markers,
         SUPPORTED_LANGUAGES,
     )
 
@@ -181,10 +183,19 @@ async def orchestrate_legal_assist(request: LegalAssistRequest):
     articles = _extract_articles_from_rag(rag_data)
     raw_explanation = rag_data.get("answer") or rag_data.get("explanation") or ""
 
-    # 3. Translate explanation back to native language if non-English
+    # 3. Translate explanation back to native language if non-English and strip markers uniformly
     final_explanation = raw_explanation
     if not lang_code.startswith("en"):
         final_explanation, _ = await stage_4_translate_to_vernacular(raw_explanation, lang_code)
+    final_explanation = strip_markers(final_explanation or "")
+    raw_action = rag_data.get("suggested_action") or ""
+    if raw_action and not lang_code.startswith("en") and not any("\u0900" <= ch <= "\u0d7f" for ch in raw_action):
+        try:
+            raw_action, _ = await stage_4_translate_to_vernacular(raw_action, lang_code)
+        except Exception:
+            pass
+    final_action = strip_markers(raw_action)
+    final_disclaimer = strip_markers(rag_data.get("disclaimer") or "")
 
     # 4. Query SQL database for top 3 verified lawyers in this category
     try:
@@ -210,8 +221,8 @@ async def orchestrate_legal_assist(request: LegalAssistRequest):
         recommended_lawyers=lawyer_models,
         urgency_level=rag_data.get("urgency_level") or "Low",
         consult_lawyer_immediately=bool(rag_data.get("consult_lawyer_immediately")),
-        suggested_action=rag_data.get("suggested_action") or "",
-        disclaimer=rag_data.get("disclaimer") or "",
+        suggested_action=final_action,
+        disclaimer=final_disclaimer,
         prompt_injection_detected=bool(rag_data.get("prompt_injection_detected")),
         is_out_of_scope=bool(rag_data.get("is_out_of_scope")),
         response_time_ms=elapsed

@@ -111,17 +111,17 @@ export function normalizeRagResponse(data) {
   }
 
   return {
-    answer_text: data?.answer_text || data?.answer || data?.explanation || '',
+    answer_text: stripMarkers(data?.answer_text || data?.answer || data?.explanation || ''),
     cited_articles,
     recommended_category:
       data?.recommended_category || data?.recommended_case_category || 'Civil',
     urgency_level: data?.urgency_level || null,
-    suggested_action: data?.suggested_action || '',
+    suggested_action: stripMarkers(data?.suggested_action || ''),
     consult_lawyer_immediately: Boolean(data?.consult_lawyer_immediately),
     prompt_injection_detected: Boolean(data?.prompt_injection_detected),
     is_out_of_scope: Boolean(data?.is_out_of_scope),
     is_greeting: Boolean(data?.is_greeting),
-    disclaimer: data?.disclaimer || '',
+    disclaimer: stripMarkers(data?.disclaimer || ''),
     execution_time_seconds:
       typeof data?.execution_time_seconds === 'number'
         ? data.execution_time_seconds
@@ -481,27 +481,34 @@ export async function updateMilestone(bookingId, milestoneIndex, status) {
  */
 export function stripMarkers(text, stripEdges = true) {
   if (!text || typeof text !== 'string') return text || '';
-  const cleaned = text
+  let cleaned = text
     .replace(
-      /([(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^)\]]*[)\]])\s*[;–—-]+\s*(?=[(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))/gi,
+      /([(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+[^)\]]*[)\]])\s*[;–—-]+\s*(?=[(\[](?!\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+))/gi,
       '$1 '
     )
     .replace(
-      /\s*[(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^)\]]*[)\]]/gi,
+      /\s*[(\[]\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+(?:\s*(?:,|;|[-–—]|\.{2,3}|to|and|or|&|से|और|ಮತ್ತು|ರಿಂದ)\s*(?:see\s+|ref\.?:?\s+)?P\d+-S\d+)*\s*[)\]]/gi,
       ''
     )
     .replace(
-      /(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b/gi,
+      /(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?:?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b/gi,
       ''
     )
     .replace(/\bP\d+-S\d+\b/gi, '')
     .replace(/(?:^|\s)[;,–—-]+\s*(?=[(\[])/g, ' ')
     .replace(/^\s*[;,–—-]+\s*/g, '')
+    .replace(/(?<=[(\[])\s*[,;–—-]+\s*/g, '')
     .replace(/\s*[,;–—-]+\s*(?=[)\]])/g, '')
-    .replace(/\(\s*\)|\[\s*\]/g, '')
-    .replace(/[ \t]+([.,;:!?])/g, '$1')
+    .replace(/\(\s*[,;–—-]*\s*\)|\[\s*[,;–—-]*\s*\]/g, '')
+    .replace(/,\s*,+/g, ',')
+    .replace(/,\s*([.?!;।])/g, '$1')
+    .replace(/[ \t]+([.,;:!?।])/g, '$1')
     .replace(/[ \t]{2,}/g, ' ');
-  return stripEdges ? cleaned.trim() : cleaned;
+  if (stripEdges) {
+    cleaned = cleaned.replace(/\s*,\s*$/g, '');
+    return cleaned.trim();
+  }
+  return cleaned;
 }
 
 export const stripSentenceIdMarkers = stripMarkers;

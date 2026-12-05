@@ -396,7 +396,7 @@ def _build_cache_context(request: AskRequest) -> Tuple[str, List[Dict[str, Any]]
     )
     hist_repr = json.dumps(bounded_history, sort_keys=True) if bounded_history else ""
     hist_hash = hashlib.sha256(hist_repr.encode("utf-8")).hexdigest()[:16]
-    VERIFIER_VERSION = "v9"
+    VERIFIER_VERSION = "v10"
     cache_key = (
         f"v6_{CORPUS_VERSION}_{PROMPT_VERSION}_{VERIFIER_VERSION}_{active_mode}_"
         f"{request.language}_{clean_query.lower()}_{request.top_k}_{hist_hash}"
@@ -438,7 +438,7 @@ def _format_comprehensive_payload(
         "prompt_injection_detected": response.prompt_injection_detected,
         "is_out_of_scope": response.is_out_of_scope,
         "is_greeting": response.is_greeting,
-        "disclaimer": response.disclaimer,
+        "disclaimer": strip_markers(response.disclaimer) if response.disclaimer else response.disclaimer,
         "execution_time_seconds": elapsed,
     }
 
@@ -453,6 +453,8 @@ def _strip_cached_payload_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
         out["explanation"] = out["answer"]
     if out.get("suggested_action"):
         out["suggested_action"] = strip_markers(out["suggested_action"])
+    if out.get("disclaimer"):
+        out["disclaimer"] = strip_markers(out["disclaimer"])
     return out
 
 
