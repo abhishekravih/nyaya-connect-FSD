@@ -17,6 +17,7 @@ import {
   askLegalQuestionStream,
   checkRagHealth,
   detectMessageLanguage,
+  getMessageDisplayMeta,
   isDemoMarketplace,
   isRagConfigured,
   parseBoldSegments,
@@ -508,20 +509,15 @@ function Message({ message: m }) {
     new Set((m.cited_articles || []).map((a) => a.article_number).filter(Boolean))
   );
   const hasCitations = uniqueIds.length > 0;
-  const isBlocked = Boolean(m.prompt_injection_detected);
-  const isOos = Boolean(m.is_out_of_scope);
-  const isGreeting = Boolean(m.is_greeting);
-  const hideMeta = isBlocked || isOos || isGreeting;
+  const {
+    isBlocked,
+    isOos,
+    hideMeta,
+    showLawyerCta,
+    statusPillText,
+  } = getMessageDisplayMeta(m, uniqueIds);
   const isStreaming = Boolean(isAI && m.streaming);
   const category = m.recommended_category || 'Civil';
-
-  const statusPillText = isBlocked
-    ? 'Safety Guardrail · Prompt Injection Blocked'
-    : isOos
-    ? 'Out of Scope · Outside Indian Legal Corpus'
-    : hasCitations
-    ? `${uniqueIds.join(', ')} · Sources retrieved`
-    : 'NyayaConnect Assistant · General Guidance';
 
   const statusPillClass = isBlocked
     ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
@@ -625,7 +621,7 @@ function Message({ message: m }) {
 
           {hasCitations && <CitationAccordion articles={m.cited_articles} />}
 
-          {!isBlocked && (hasCitations || isOos) && (
+          {showLawyerCta && (
             <Link
               href={`/marketplace?category=${encodeURIComponent(category)}`}
               style={{ '--cta': catColor[category] || catColor.Civil }}

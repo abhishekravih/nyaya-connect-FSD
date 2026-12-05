@@ -327,7 +327,7 @@ def test_b2_consult_lawyer_immediately_matches_urgency_only():
 
     for urg, expected in [("Low", False), ("Medium", False), ("High", True)]:
         resp = RAGLegalResponse(
-            query="Test",
+            query="Brother arrested and held in custody" if urg == "High" else "General legal inquiry",
             answer="Under Article 21, personal liberty is protected.",
             cited_articles=[CitedArticle(article="Article 21", part="Part III", exact_quote=quote)],
             recommended_case_category="Civil",
@@ -439,4 +439,115 @@ def test_f1_whisper_auto_detect_restricts_to_en_hi_kn():
     code, notice = _normalize_supported_lang("tamil")
     assert code == "en"
     assert notice and "English" in notice
+
+
+def test_b17_ungrounded_legal_interpretation_trimmed():
+    """B17: Answers extending a provision beyond retrieved text (e.g. 'technology-neutral') are trimmed."""
+    from rag_chain import CitedArticle, RAGLegalResponse, verify_grounded_response
+
+    docs = [{
+        "text": "Section 318 defines cheating as whoever by deceiving any person fraudulently induces delivery of property.",
+        "metadata": {"article_number": "BNS 2023 Section 318", "provisions": ["BNS 2023 Section 318"], "source": "Bharatiya Nyaya Sanhita, 2023"},
+    }]
+    resp = RAGLegalResponse(
+        query="What does BNS Section 318 say?",
+        answer=(
+            "Section 318 defines cheating as fraudulently inducing delivery of property. "
+            "The same punishment would apply if a cheating act is carried out using electronic means, "
+            "as the definition of cheating is technology-neutral."
+        ),
+        cited_articles=[
+            CitedArticle(
+                article="BNS 2023 Section 318",
+                part="Chapter XVII",
+                exact_quote="whoever by deceiving any person fraudulently induces delivery of property",
+            )
+        ],
+        recommended_case_category="Criminal",
+        urgency_level="Medium",
+        suggested_action="Consult a verified advocate.",
+    )
+    verified, _ = verify_grounded_response(resp, docs)
+    assert "technology-neutral" not in verified.answer
+    assert "electronic means" not in verified.answer
+    assert "Section 318 defines cheating" in verified.answer
+
+
+def test_b18_b20_suggested_action_grounded_without_placeholders():
+    """B18 & B20: Unretrieved refs/clauses in suggested_action are removed without '[unverified' placeholders; supported Rs 10 fee is kept."""
+    from rag_chain import CitedArticle, RAGLegalResponse, SUGGESTED_ACTION_FALLBACK, verify_grounded_response
+
+    docs = [{
+        "text": "Section 6 of the RTI Act 2005: A person desiring information shall make a request in writing accompanying a Rs 10 fee.",
+        "metadata": {"article_number": "RTI 2005 Section 6", "provisions": ["RTI 2005 Section 6"], "source": "RTI Act 2005"},
+    }]
+    quote = "make a request in writing accompanying a Rs 10 fee"
+    resp = RAGLegalResponse(
+        query="How do I file an RTI?",
+        answer="Submit a written request under Section 6.",
+        cited_articles=[CitedArticle(article="RTI 2005 Section 6", part="Chapter II", exact_quote=quote)],
+        recommended_case_category="Civil",
+        urgency_level="Low",
+        suggested_action="File a First Appeal under Section 19 of the RTI Act, or attach the Rs 10 fee.",
+    )
+    verified, _ = verify_grounded_response(resp, docs)
+    assert "Section 19" not in verified.suggested_action
+    assert "First Appeal" not in verified.suggested_action
+    assert "Rs 10 fee" in verified.suggested_action
+    assert "[unverified" not in verified.suggested_action
+    assert "removed]" not in verified.suggested_action
+
+    # When nothing meaningful remains, fallback is used with no placeholder
+    resp2 = RAGLegalResponse(
+        query="Test",
+        answer="Submit a written request under Section 6.",
+        cited_articles=[CitedArticle(article="RTI 2005 Section 6", part="Chapter II", exact_quote=quote)],
+        recommended_case_category="Civil",
+        urgency_level="Low",
+        suggested_action="File under BNSS Section 480/483 or Article 21/22.",
+    )
+    verified2, _ = verify_grounded_response(resp2, docs)
+    assert verified2.suggested_action == SUGGESTED_ACTION_FALLBACK
+    assert "[unverified" not in verified2.suggested_action
+    assert "removed]" not in verified2.suggested_action
+
+
+def test_b19_long_multitopic_query_no_raw_chunk_dump():
+    """B19: Long multi-topic query in offline fallback never dumps raw 'Section 18 Section 18' or trailing '...'."""
+    from rag_chain import _generate_offline_fallback_response, hybrid_retrieve
+
+    long_query = (
+        "Police came to my home for questioning without arrest about a dispute, "
+        "meanwhile a seller refused refund on a defective TV under consumer law, "
+        "and my RTI application has had no reply, and my landlord kept my rent deposit. "
+        + ("Additional background details. " * 110)
+    )
+    assert len(long_query) > 2500
+    docs = hybrid_retrieve(long_query[:400], top_k=4)
+    resp = _generate_offline_fallback_response(long_query, docs)
+    assert "Section 18 Section 18" not in resp.answer
+    assert not resp.answer.rstrip().endswith("...")
+    assert resp.urgency_level != "High"
+
+
+def test_b21_urgency_capped_at_medium_without_arrest_detention_custody():
+    """B21: Police questioning at home with no arrest/detention/custody/danger is capped at Medium."""
+    from rag_chain import CitedArticle, RAGLegalResponse, verify_grounded_response
+
+    docs = [{
+        "text": "BNSS Section 35 deals with when police may arrest without warrant.",
+        "metadata": {"article_number": "BNSS 2023 Section 35", "provisions": ["BNSS 2023 Section 35"], "source": "BNSS 2023"},
+    }]
+    resp = RAGLegalResponse(
+        query="Police came to my home for questioning about a neighbor dispute, no one was arrested.",
+        answer="Under BNSS Section 35, arrest powers are regulated.",
+        cited_articles=[CitedArticle(article="BNSS 2023 Section 35", part="Chapter V", exact_quote="when police may arrest without warrant")],
+        recommended_case_category="Criminal",
+        urgency_level="High",
+        suggested_action="Consult a verified advocate.",
+        consult_lawyer_immediately=True,
+    )
+    verified, _ = verify_grounded_response(resp, docs)
+    assert verified.urgency_level == "Medium"
+    assert verified.consult_lawyer_immediately is False
 

@@ -260,3 +260,27 @@ test('F1: detectMessageLanguage detects English, Hindi, Kannada per message', ()
   assert.equal(api.detectMessageLanguage('ನನ್ನ ಹಕ್ಕುಗಳು ಯಾವುವು?'), 'Kannada');
   assert.equal(api.detectMessageLanguage('What is Article 21?'), 'English');
 });
+
+test('B22 & B23: Provision not found badge and hidden lawyer CTA on missing/OOS responses', () => {
+  const notFoundMeta = api.getMessageDisplayMeta(
+    {
+      role: 'assistant',
+      is_out_of_scope: true,
+      answer_text: 'No such provision was found in the indexed sources. Please check the number in an official copy.',
+    },
+    []
+  );
+  assert.equal(notFoundMeta.statusPillText, 'Provision not found');
+  assert.equal(notFoundMeta.showLawyerCta, false);
+
+  const oosMeta = api.getMessageDisplayMeta(
+    {
+      role: 'assistant',
+      is_out_of_scope: true,
+      answer_text: 'The matter appears to be outside Indian law.',
+    },
+    []
+  );
+  assert.equal(oosMeta.statusPillText, 'Out of Scope · Outside Indian Legal Corpus');
+  assert.equal(oosMeta.showLawyerCta, false);
+});

@@ -511,3 +511,35 @@ export function parseBoldSegments(text) {
       return { text: part.replace(/\*\*/g, ''), bold: false };
     });
 }
+
+/**
+ * Computes consistent status badge label and whether to show the lawyer marketplace CTA (B4, B22, B23).
+ */
+export function getMessageDisplayMeta(m, uniqueIds = []) {
+  const bodyText = m?.role === 'assistant' ? m?.answer_text || '' : m?.text || '';
+  const isBlocked = Boolean(m?.prompt_injection_detected);
+  const isOos = Boolean(m?.is_out_of_scope);
+  const isNotFound = isOos && /no such provision was found/i.test(bodyText);
+  const isGreeting = Boolean(m?.is_greeting);
+  const hasCitations = uniqueIds.length > 0;
+
+  const statusPillText = isBlocked
+    ? 'Safety Guardrail · Prompt Injection Blocked'
+    : isNotFound
+    ? 'Provision not found'
+    : isOos
+    ? 'Out of Scope · Outside Indian Legal Corpus'
+    : hasCitations
+    ? `${uniqueIds.join(', ')} · Sources retrieved`
+    : 'NyayaConnect Assistant · General Guidance';
+
+  return {
+    isBlocked,
+    isOos,
+    isNotFound,
+    isGreeting,
+    hideMeta: isBlocked || isOos || isGreeting,
+    showLawyerCta: !isBlocked && !isOos && !isNotFound && hasCitations,
+    statusPillText,
+  };
+}
