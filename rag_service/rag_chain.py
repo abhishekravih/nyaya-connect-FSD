@@ -347,6 +347,54 @@ def _normalize_supported_lang(raw_lang: Optional[str]) -> Tuple[str, Optional[st
     return "en", "Detected language is outside English, Hindi, or Kannada — defaulting to English."
 
 
+def _transcript_matches_script(text: str, lang_code: str) -> bool:
+    """Validates that a transcript's script matches the forced language ('en', 'hi', or 'kn')."""
+    if not text or not text.strip():
+        return False
+    if lang_code == "hi":
+        return bool(re.search(r"[\u0900-\u097F]", text)) and not bool(re.search(r"[\u0B80-\u0BFF\u0C80-\u0CFF]", text))
+    if lang_code == "kn":
+        return bool(re.search(r"[\u0C80-\u0CFF]", text)) and not bool(re.search(r"[\u0B80-\u0BFF\u0900-\u097F]", text))
+    # English: must contain ASCII letters and no Indic scripts
+    return bool(re.search(r"[A-Za-z]{2,}", text)) and not bool(re.search(r"[\u0900-\u0DFF]", text))
+
+
+def _rank_supported_languages(payload: Dict[str, Any], text_hint: str = "") -> List[str]:
+    """
+    Ranks ('en', 'hi', 'kn') by Whisper's probability distribution if available,
+    falling back to normalized detected language + script hint. No other language may win.
+    """
+    probs = payload.get("language_probs") or payload.get("language_probabilities")
+    if isinstance(probs, dict):
+        filtered: Dict[str, float] = {}
+        for k, v in probs.items():
+            code, notice = _normalize_supported_lang(str(k))
+            if notice is None:
+                filtered[code] = max(filtered.get(code, 0.0), float(v or 0.0))
+        if filtered:
+            ranked = [c for c, _ in sorted(filtered.items(), key=lambda kv: kv[1], reverse=True)]
+            for fallback_c in ("en", "hi", "kn"):
+                if fallback_c not in ranked:
+                    ranked.append(fallback_c)
+            return ranked
+
+    raw_det = payload.get("language") or ""
+    det_code, det_notice = _normalize_supported_lang(raw_det)
+    order: List[str] = []
+    if det_notice is None and raw_det:
+        order.append(det_code)
+    if re.search(r"[\u0900-\u097F]", text_hint):
+        if "hi" not in order:
+            order.append("hi")
+    elif re.search(r"[\u0C80-\u0CFF]", text_hint):
+        if "kn" not in order:
+            order.append("kn")
+    for c in ("en", "hi", "kn"):
+        if c not in order:
+            order.append(c)
+    return order
+
+
 def transcribe_audio_with_groq(
     audio_bytes: bytes,
     filename: str = "voice_query.webm",
@@ -355,55 +403,65 @@ def transcribe_audio_with_groq(
 ) -> Optional[Dict[str, Any]]:
     """
     Transcribes recorded browser audio via Groq Whisper (`whisper-large-v3-turbo`).
-    When language is 'auto' (default), lets Whisper auto-detect spoken language and
-    restricts to en / hi / kn (falling back to English with a short notice otherwise).
+    Detects language restricted to ('en', 'hi', 'kn'), forces that language in Whisper,
+    validates transcript script, and retries once with the next most likely of the three if invalid.
     """
     groq_key = _get_groq_key()
     if not groq_key or not audio_bytes:
         return None
 
-    req_lang = (language or "auto").strip().lower()
-    auto_detect = req_lang in ("", "auto", "detect")
-    form_data: Dict[str, Any] = {
-        "model": os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL),
-        "response_format": "verbose_json" if auto_detect else "json",
-    }
-    if not auto_detect:
-        norm_code, _ = _normalize_supported_lang(req_lang)
-        form_data["language"] = norm_code
+    model_id = os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL)
+    headers = {"Authorization": f"Bearer {groq_key}"}
 
-    try:
+    def _call_whisper(lang_param: Optional[str], resp_fmt: str) -> Optional[Dict[str, Any]]:
+        data: Dict[str, Any] = {"model": model_id, "response_format": resp_fmt}
+        if lang_param:
+            data["language"] = lang_param
         res = get_http_client().post(
             GROQ_AUDIO_URL,
-            headers={"Authorization": f"Bearer {groq_key}"},
+            headers=headers,
             files={"file": (filename or "voice_query.webm", audio_bytes, content_type or "audio/webm")},
-            data=form_data,
+            data=data,
             timeout=httpx.Timeout(15.0, connect=3.0),
         )
         if res.status_code == 200:
-            payload = res.json()
-            text = (payload.get("text") or "").strip()
-            if not text:
-                return None
-            if auto_detect:
-                raw_detected = payload.get("language") or ""
-                # Also infer from Indic script if Whisper omits language
-                if not raw_detected:
-                    if re.search(r"[\u0900-\u097F]", text):
-                        raw_detected = "hi"
-                    elif re.search(r"[\u0C80-\u0CFF]", text):
-                        raw_detected = "kn"
-                    else:
-                        raw_detected = "en"
-                detected_code, fallback_notice = _normalize_supported_lang(raw_detected)
-            else:
-                detected_code, fallback_notice = _normalize_supported_lang(req_lang)
-            return {
-                "transcript": text,
-                "language": detected_code,
-                "fallback_notice": fallback_notice,
-            }
+            return res.json()
         print(f"Groq Whisper HTTP {res.status_code}: {res.text[:180]}")
+        return None
+
+    try:
+        req_lang = (language or "auto").strip().lower()
+        auto_detect = req_lang in ("", "auto", "detect")
+
+        if not auto_detect:
+            norm_code, fallback_notice = _normalize_supported_lang(req_lang)
+            candidates = [norm_code] + [c for c in ("en", "hi", "kn") if c != norm_code]
+        else:
+            probe = _call_whisper(None, "verbose_json")
+            if not probe:
+                return None
+            candidates = _rank_supported_languages(probe, text_hint=(probe.get("text") or ""))
+            fallback_notice = None
+
+        # Force top candidate among (en, hi, kn), validate script, and retry once with next candidate if invalid
+        for attempt_idx, cand in enumerate(candidates[:2]):
+            forced = _call_whisper(cand, "json")
+            if not forced:
+                continue
+            text = (forced.get("text") or "").strip()
+            if _transcript_matches_script(text, cand):
+                return {
+                    "transcript": text,
+                    "language": cand,
+                    "fallback_notice": fallback_notice,
+                }
+            print(f"⚠️ Whisper transcript script mismatch for forced='{cand}' (attempt {attempt_idx + 1}); retrying...")
+
+        return {
+            "transcript": "",
+            "language": candidates[0] if candidates else "en",
+            "error": "I could not understand the audio. Please try again or type your question.",
+        }
     except Exception as err:
         print(f"Groq Whisper transcription failed ({err})")
     return None
@@ -1001,21 +1059,22 @@ def verify_prose_citations(answer: str, docs: List[Dict[str, Any]]) -> Tuple[str
 
 
 _SENTENCE_ID_GROUP_RE = re.compile(
-    r"\s*[\(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|to|-|–|and|&)\s*P\d+-S\d+)*\s*[\)\]]",
+    r"\s*[\(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\s*[\)\]]",
     re.I,
 )
 _SENTENCE_ID_BARE_RE = re.compile(
-    r"\bP\d+-S\d+(?:\s*(?:to|-|–)\s*P\d+-S\d+)?\b",
+    r"(?:[,;\s]*[–—-]\s*)?\bP\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\b",
     re.I,
 )
 
 
 def strip_sentence_id_markers(text: str, strip_edges: bool = True) -> str:
-    """Strips internal [P1-S1]/(P1-S2)/(see P1-S2 to P1-S4) markers and cleans whitespace."""
+    """Strips internal [P1-S1]/(P1-S2)/(Article 22, Clause (1) – P1-S4)/P2-S1 से P2-S5 markers and cleans whitespace."""
     if not text:
         return text
     cleaned = _SENTENCE_ID_GROUP_RE.sub("", text)
     cleaned = _SENTENCE_ID_BARE_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s*[–—-]\s*(?=[)\]])", "", cleaned)
     cleaned = re.sub(r"\(\s*\)|\[\s*\]", "", cleaned)
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)

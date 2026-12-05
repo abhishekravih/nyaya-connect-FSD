@@ -484,10 +484,11 @@ export function stripSentenceIdMarkers(text) {
   if (!text || typeof text !== 'string') return text || '';
   return text
     .replace(
-      /\s*[(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|to|-|–|and|&)\s*P\d+-S\d+)*\s*[)\]]/gi,
+      /\s*[(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\s*[)\]]/gi,
       ''
     )
-    .replace(/\bP\d+-S\d+(?:\s*(?:to|-|–)\s*P\d+-S\d+)?\b/gi, '')
+    .replace(/(?:[,;\s]*[–—-]\s*)?\bP\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\b/gi, '')
+    .replace(/\s*[–—-]\s*(?=[)\]])/g, '')
     .replace(/\(\s*\)|\[\s*\]/g, '')
     .replace(/[ \t]+([.,;:!?])/g, '$1')
     .replace(/[ \t]{2,}/g, ' ')

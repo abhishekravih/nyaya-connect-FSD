@@ -600,6 +600,11 @@ async def transcribe_voice_question(
             content_type=content_type,
             language=language,
         )
+        if isinstance(whisper_res, dict) and whisper_res.get("error"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=whisper_res["error"],
+            )
         if isinstance(whisper_res, dict) and whisper_res.get("transcript"):
             det_code = whisper_res.get("language") or "en"
             return {

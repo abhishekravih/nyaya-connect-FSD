@@ -614,3 +614,84 @@ def test_b25_every_prose_section_has_matching_citation_and_label():
     assert "Section 19" not in verified.suggested_action
     assert "Rs 10" in verified.suggested_action
 
+
+def test_b27_voice_restricts_to_en_hi_kn_and_retries_invalid_script(monkeypatch):
+    """B27: Voice auto-detect chooses highest prob among en/hi/kn, forces language, retries once on script mismatch, and fails cleanly if still invalid."""
+    import rag_chain
+
+    monkeypatch.setenv("GROQ_API_KEY", "dummy-key")
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    # 1. Hindi sample where Whisper probe mislabels Icelandic ('is') with probs favoring hi > en > kn
+    class FakeHindiClient:
+        def post(self, url, headers=None, files=None, data=None, timeout=None):
+            calls.append(data.get("language"))
+            if data.get("language") is None:
+                return FakeResp(200, {
+                    "language": "icelandic",
+                    "language_probs": {"is": 0.6, "hi": 0.25, "en": 0.1, "kn": 0.05},
+                    "text": "Hvað er grein 21?",
+                })
+            return FakeResp(200, {"text": "अनुच्छेद 21 क्या है?"})
+
+    monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeHindiClient())
+    hi_res = rag_chain.transcribe_audio_with_groq(b"fake-hi-audio", language="auto")
+    assert hi_res["language"] == "hi"
+    assert "अनुच्छेद 21" in hi_res["transcript"]
+    assert calls[-1] == "hi"
+
+    # 2. Kannada sample where first forced attempt returns Tamil script, retry with next candidate ('kn') succeeds
+    class FakeKannadaRetryClient:
+        def post(self, url, headers=None, files=None, data=None, timeout=None):
+            lang = data.get("language")
+            if lang is None:
+                return FakeResp(200, {
+                    "language": "tamil",
+                    "language_probs": {"ta": 0.5, "en": 0.3, "kn": 0.2, "hi": 0.0},
+                    "text": "தமிழ்",
+                })
+            if lang == "en":
+                # Tamil script returned for forced='en' -> invalid, must retry with 'kn'
+                return FakeResp(200, {"text": "தமிழ் உரை"})
+            return FakeResp(200, {"text": "ನನ್ನ ಹಕ್ಕುಗಳು ಯಾವುವು?"})
+
+    monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeKannadaRetryClient())
+    kn_res = rag_chain.transcribe_audio_with_groq(b"fake-kn-audio", language="auto")
+    assert kn_res["language"] == "kn"
+    assert "ಹಕ್ಕುಗಳು" in kn_res["transcript"]
+
+    # 3. Both attempts return invalid script -> clean user-safe error
+    class FakeInvalidClient:
+        def post(self, url, headers=None, files=None, data=None, timeout=None):
+            if data.get("language") is None:
+                return FakeResp(200, {"language": "french", "text": "Bonjour"})
+            return FakeResp(200, {"text": "தமிழ்"})
+
+    monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeInvalidClient())
+    bad_res = rag_chain.transcribe_audio_with_groq(b"fake-bad-audio", language="auto")
+    assert bad_res["error"] == "I could not understand the audio. Please try again or type your question."
+
+
+def test_b28_strips_dash_and_translated_range_sentence_ids():
+    """B28: Strips '(Article 22, Clause (1) – P1-S4)' and 'P2-S1 से P2-S5' cleanly."""
+    import re
+    from rag_chain import strip_sentence_id_markers
+
+    s1 = strip_sentence_id_markers("Arrest safeguards apply (Article 22, Clause (1) – P1-S4).")
+    assert not re.search(r"P\d+-S\d+", s1)
+    assert "– )" not in s1
+    assert "(Article 22, Clause (1))" in s1
+
+    s2 = strip_sentence_id_markers("गिरफ्तारी के अधिकार लागू होते हैं P2-S1 से P2-S5।")
+    assert not re.search(r"P\d+-S\d+", s2)
+    assert "से" not in s2
+
