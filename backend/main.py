@@ -31,6 +31,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger("nyayaconnect.backend")
 
+_translation_providers = [
+    name for name in ("BHASHINI_API_KEY", "GOOGLE_TRANSLATE_API_KEY", "OPENAI_API_KEY")
+    if os.getenv(name, "").strip()
+]
+if _translation_providers:
+    logger.info(
+        "Vernacular translation: ENABLED (provider=%s)",
+        ", ".join(_translation_providers),
+    )
+else:
+    logger.warning(
+        "Vernacular translation: DISABLED (no BHASHINI_API_KEY, GOOGLE_TRANSLATE_API_KEY, or OPENAI_API_KEY set)"
+    )
+
 # Database setup (auto-creates tables on boot)
 try:
     from database import engine, Base, check_db_health
@@ -101,21 +115,17 @@ app.include_router(lawyers.router, prefix="", include_in_schema=False)
 # Frontend Compatibility Bridges for Person 1
 # -----------------------------------------------------------------------------
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class LegalQuestionBridgeRequest(BaseModel):
-    query: str
+    query: str = Field(..., min_length=2, max_length=1500)
     lang: str = "English"
     chat_history: Optional[List[Dict[str, Any]]] = None
 
 LANGUAGE_COMPAT_MAP = {
     "kannada": "kn-IN",
     "hindi": "hi-IN",
-    "tamil": "ta-IN",
-    "telugu": "te-IN",
-    "marathi": "mr-IN",
-    "bengali": "bn-IN",
-    "english": "en-IN"
+    "english": "en-IN",
 }
 
 def resolve_compat_language(lang_str: str) -> str:
@@ -201,9 +211,9 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
         if not lang_code.startswith("en"):
             try:
                 query_for_rag = await stage_3_translate_to_english(payload.query, lang_code)
-            except Exception as exc:
-                yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
-                return
+            except Exception:
+                # Fall back to rag_service's built-in Groq Indic translation & vernacular synthesis
+                query_for_rag = payload.query
 
         rag_payload = {
             "query": query_for_rag,
@@ -267,6 +277,7 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
                                     "disclaimer": raw_done.get("disclaimer") or "",
                                     "prompt_injection_detected": bool(raw_done.get("prompt_injection_detected")),
                                     "is_out_of_scope": bool(raw_done.get("is_out_of_scope")),
+                                    "is_greeting": bool(raw_done.get("is_greeting")),
                                     "execution_time_seconds": raw_done.get("execution_time_seconds"),
                                     "recommended_lawyers": lawyers,
                                 }

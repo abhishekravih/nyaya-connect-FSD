@@ -14,18 +14,15 @@ from backend.routers.voice_bridge import (
 from fastapi import HTTPException
 
 def test_language_code_validation():
-    # Valid BCP-47 codes
-    for lang in ["kn-IN", "hi-IN", "ta-IN", "te-IN", "en-IN"]:
+    # Valid BCP-47 codes (English, Hindi, Kannada)
+    for lang in ["kn-IN", "hi-IN", "en-IN"]:
         assert validate_language_code(lang) == lang
 
-    # Invalid codes raise HTTP 400
-    with pytest.raises(HTTPException) as exc_info:
-        validate_language_code("fr-FR")
-    assert exc_info.value.status_code == 400
-
-    with pytest.raises(HTTPException) as exc_info:
-        validate_language_code("unknown")
-    assert exc_info.value.status_code == 400
+    # Unsupported codes including removed Tamil raise HTTP 400
+    for bad in ["ta-IN", "fr-FR", "unknown"]:
+        with pytest.raises(HTTPException) as exc_info:
+            validate_language_code(bad)
+        assert exc_info.value.status_code == 400
 
 def test_audio_payload_validation():
     # Valid browser transcript
@@ -81,3 +78,24 @@ def test_no_hallucinated_citations():
     assert len(citations) == 0
     assert token_map == {}
     assert tokenized == plain_text
+
+
+@pytest.mark.asyncio
+async def test_b12_voice_error_hides_internal_env_vars(monkeypatch):
+    """B12: User-facing voice/translation errors never expose internal API key env var names or .env."""
+    from routers.voice_bridge import stage_2_transcribe, stage_3_translate_to_english
+
+    for key in ("BHASHINI_API_KEY", "GOOGLE_TRANSLATE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    with pytest.raises(HTTPException) as stt_exc:
+        await stage_2_transcribe(b"dummy-audio", "hi-IN", None)
+    for secret_name in ("BHASHINI_API_KEY", "GOOGLE_TRANSLATE_API_KEY", "OPENAI_API_KEY", ".env"):
+        assert secret_name not in stt_exc.value.detail
+    assert "Voice questions in Hindi and Kannada are not available right now." in stt_exc.value.detail
+
+    with pytest.raises(HTTPException) as tr_exc:
+        await stage_3_translate_to_english("मेरा अधिकार क्या है?", "hi-IN")
+    for secret_name in ("BHASHINI_API_KEY", "GOOGLE_TRANSLATE_API_KEY", "OPENAI_API_KEY", ".env"):
+        assert secret_name not in tr_exc.value.detail
+    assert "Voice questions in Hindi and Kannada are not available right now." in tr_exc.value.detail

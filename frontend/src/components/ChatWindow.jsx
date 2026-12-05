@@ -16,6 +16,7 @@ import {
   askLegalQuestion,
   askLegalQuestionStream,
   checkRagHealth,
+  detectMessageLanguage,
   isDemoMarketplace,
   isRagConfigured,
   parseBoldSegments,
@@ -156,8 +157,18 @@ export default function ChatWindow() {
   }
 
   async function ask(text, isRetry = false) {
-    const query = text.trim();
-    if (!query || busy) return;
+    const query = String(text || '').trim();
+    if (busy) return;
+    if (query.length < 2) {
+      setError('Please enter at least 2 characters for your legal question.');
+      setLastFailedQuery('');
+      return;
+    }
+    if (query.length > 1500) {
+      setError('Question must be 1,500 characters or fewer.');
+      setLastFailedQuery('');
+      return;
+    }
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -187,9 +198,10 @@ export default function ChatWindow() {
     setBusy(true);
 
     try {
+      const msgLang = detectMessageLanguage(query);
       const answer = await askLegalQuestionStream(
         query,
-        'English',
+        msgLang,
         cleanHistory,
         controller.signal,
         {
@@ -217,7 +229,7 @@ export default function ChatWindow() {
       if (e?.name === 'AbortError') return;
       setMessages((prev) => prev.filter((m) => m.id !== aiId || m.answer_text));
       setError(e.message || 'Unable to get an answer right now.');
-      setLastFailedQuery(query);
+      setLastFailedQuery(e?.isValidationError ? '' : query);
     } finally {
       setStatusMessage('');
       setBusy(false);
@@ -246,13 +258,17 @@ export default function ChatWindow() {
       );
       const transcript =
         result.transcript || 'Could not transcribe this recording.';
+      if (result.fallback_notice) {
+        setError(result.fallback_notice);
+      }
       setMessages((m) => [
         ...m,
         { id: createMessageId('usr'), role: 'user', text: transcript },
       ]);
+      const perMessageLang = result.lang || detectMessageLanguage(transcript);
       const response =
         result.rag_response ||
-        (await askLegalQuestion(transcript, lang, history, controller.signal));
+        (await askLegalQuestion(transcript, perMessageLang, history, controller.signal));
       setMessages((m) => [
         ...m,
         {
@@ -422,10 +438,31 @@ export default function ChatWindow() {
           id="question"
           value={input}
           maxLength={1500}
-          onChange={(e) => setInput(e.target.value)}
+          onPaste={(e) => {
+            const pasted = e.clipboardData?.getData('text') || '';
+            const nextLen = input.length + pasted.length;
+            if (nextLen > 1500) {
+              setError('Pasted text was shortened to 1,500 characters.');
+              setLastFailedQuery('');
+            }
+          }}
+          onChange={(e) => {
+            setInput(e.target.value);
+            if (error) setError('');
+          }}
           placeholder="Ask about a constitutional right, BNSS, BNS, CPA, or RTI…"
           className="min-w-0 flex-1 bg-transparent px-3 text-sm outline-none placeholder:text-text-muted"
         />
+        {input.length >= 1200 && (
+          <span
+            aria-live="polite"
+            className={`self-center px-1.5 text-[11px] tabular-nums ${
+              input.length >= 1500 ? 'text-amber-300' : 'text-text-muted'
+            }`}
+          >
+            {input.length}/1500
+          </span>
+        )}
         <button
           type="submit"
           disabled={busy || !input.trim()}
@@ -437,6 +474,9 @@ export default function ChatWindow() {
       </form>
 
       <VoiceRecorderBar disabled={busy} onAudioCaptured={voice} />
+      <p className="mt-2 text-center text-xs text-text-muted">
+        Available in English, Hindi and Kannada.
+      </p>
     </div>
   );
 }
@@ -470,6 +510,8 @@ function Message({ message: m }) {
   const hasCitations = uniqueIds.length > 0;
   const isBlocked = Boolean(m.prompt_injection_detected);
   const isOos = Boolean(m.is_out_of_scope);
+  const isGreeting = Boolean(m.is_greeting);
+  const hideMeta = isBlocked || isOos || isGreeting;
   const isStreaming = Boolean(isAI && m.streaming);
   const category = m.recommended_category || 'Civil';
 
@@ -526,7 +568,7 @@ function Message({ message: m }) {
             >
               {statusPillText}
             </span>
-            {!isBlocked && m.urgency_level && (
+            {!hideMeta && m.urgency_level && (
               <span
                 className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
                   urgencyStyles[m.urgency_level] || urgencyStyles.Low
@@ -547,7 +589,7 @@ function Message({ message: m }) {
             )}
           </div>
 
-          {!isBlocked && m.urgency_level === 'High' && (
+          {!hideMeta && m.urgency_level === 'High' && (
             <div
               role="alert"
               className="mt-3 flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3.5 text-xs leading-5 text-rose-100"
@@ -571,7 +613,7 @@ function Message({ message: m }) {
             </div>
           )}
 
-          {m.suggested_action && (
+          {!hideMeta && m.suggested_action && (
             <div className="mt-3 flex items-start gap-2 rounded-xl border border-border bg-black/20 p-3 text-xs leading-5 text-text-muted">
               <Compass size={15} className="mt-0.5 shrink-0 text-orange" />
               <span>

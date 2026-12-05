@@ -120,6 +120,7 @@ export function normalizeRagResponse(data) {
     consult_lawyer_immediately: Boolean(data?.consult_lawyer_immediately),
     prompt_injection_detected: Boolean(data?.prompt_injection_detected),
     is_out_of_scope: Boolean(data?.is_out_of_scope),
+    is_greeting: Boolean(data?.is_greeting),
     disclaimer: data?.disclaimer || '',
     execution_time_seconds:
       typeof data?.execution_time_seconds === 'number'
@@ -187,15 +188,31 @@ export async function getLawyerById(id) {
  * Queries the canonical backend legal-question bridge (`browser -> backend -> RAG`).
  * @returns {Promise<import('../types/legal').LegalAssistantResponse>}
  */
+export function detectMessageLanguage(text) {
+  const s = String(text || '');
+  if (/[\u0900-\u097F]/.test(s)) return 'Hindi';
+  if (/[\u0C80-\u0CFF]/.test(s)) return 'Kannada';
+  return 'English';
+}
+
+function makeValidationError(message) {
+  const err = new Error(message);
+  err.isValidationError = true;
+  return err;
+}
+
 export async function askLegalQuestion(
   query,
   lang = 'English',
   chatHistory = [],
   signal
 ) {
-  const trimmed = sanitizeChatInput(query, 2000);
+  const trimmed = sanitizeChatInput(query, 5000);
   if (trimmed.length < 2) {
-    throw new Error('Please enter at least 2 characters for your legal question.');
+    throw makeValidationError('Please enter at least 2 characters for your legal question.');
+  }
+  if (trimmed.length > 1500) {
+    throw makeValidationError('Question must be 1,500 characters or fewer.');
   }
 
   if (!mocked) {
@@ -258,10 +275,13 @@ export async function askLegalQuestionStream(
   handlers = {}
 ) {
   const { onStatus, onToken } = handlers;
-  const trimmed = sanitizeChatInput(query, 2000);
+  const trimmed = sanitizeChatInput(query, 5000);
 
   if (trimmed.length < 2) {
-    throw new Error('Please enter at least 2 characters for your legal question.');
+    throw makeValidationError('Please enter at least 2 characters for your legal question.');
+  }
+  if (trimmed.length > 1500) {
+    throw makeValidationError('Question must be 1,500 characters or fewer.');
   }
 
   if (mocked) {
@@ -377,14 +397,34 @@ export async function submitVoiceQuery(
         )
       );
     }
-    const { transcript, source } = await transcribeRes.json();
+    const {
+      transcript,
+      source,
+      language,
+      language_name: langName,
+      fallback_notice: fallbackNotice,
+    } = await transcribeRes.json();
+    const detectedLang =
+      langName ||
+      (language === 'hi'
+        ? 'Hindi'
+        : language === 'kn'
+        ? 'Kannada'
+        : detectMessageLanguage(transcript));
     const rag_response = await askLegalQuestion(
       transcript,
-      lang,
+      detectedLang,
       chatHistory,
       signal
     );
-    return { transcript, source, lang, rag_response };
+    return {
+      transcript,
+      source,
+      lang: detectedLang,
+      language_name: detectedLang,
+      fallback_notice: fallbackNotice || null,
+      rag_response,
+    };
   }
 
   await wait();

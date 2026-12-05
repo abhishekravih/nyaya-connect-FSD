@@ -39,14 +39,10 @@ router = APIRouter(prefix="/api/v1/voice", tags=["Vernacular Voice Pipeline"])
 # Maximum audio payload: 10 MB
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
-# Supported Indian regional languages
+# Supported languages: English, Hindi, Kannada
 SUPPORTED_LANGUAGES = {
     "kn-IN": "Kannada",
     "hi-IN": "Hindi",
-    "ta-IN": "Tamil",
-    "te-IN": "Telugu",
-    "mr-IN": "Marathi",
-    "bn-IN": "Bengali",
     "en-IN": "Indian English"
 }
 
@@ -202,12 +198,12 @@ async def stage_2_transcribe(
             )
 
     # No STT provider configured and no transcript provided
+    logger.warning(
+        "STT unavailable: BHASHINI_API_KEY and OPENAI_API_KEY are missing and no browser transcript was provided."
+    )
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=(
-            "No speech recognition provider configured on backend (BHASHINI_API_KEY or OPENAI_API_KEY missing) "
-            "and no browser transcript was provided. Enable Web Speech in browser or configure STT credentials."
-        )
+        detail="Voice questions in Hindi and Kannada are not available right now. Please type your question or use English."
     )
 
 # -----------------------------------------------------------------------------
@@ -301,14 +297,14 @@ async def stage_3_translate_to_english(vernacular_text: str, source_language: st
         except Exception as e:
             logger.warning(f"OpenAI translation error: {e}")
 
-    # Explicit failure when vernacular input cannot be translated
+    # Explicit failure when vernacular input cannot be translated (log technical detail server-side only)
+    logger.warning(
+        "Translation unavailable for %s: none of BHASHINI_API_KEY, GOOGLE_TRANSLATE_API_KEY, or OPENAI_API_KEY is configured.",
+        SUPPORTED_LANGUAGES.get(source_language, source_language),
+    )
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Vernacular query provided in {SUPPORTED_LANGUAGES[source_language]}, but no translation service "
-            "(BHASHINI_API_KEY, GOOGLE_TRANSLATE_API_KEY, or OPENAI_API_KEY) is configured on the backend. "
-            "Please provide an English query or configure translation credentials in .env."
-        )
+        detail="Voice questions in Hindi and Kannada are not available right now. Please type your question or use English."
     )
 
 # -----------------------------------------------------------------------------

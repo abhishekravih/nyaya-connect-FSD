@@ -390,15 +390,19 @@ def test_b5_prior_injection_in_history_does_not_block_normal_followup():
 
 
 def test_b11_missing_explicit_section_not_answered_from_memory():
-    """B11: Unindexed explicit section (BNS Section 420) refuses honestly; indexed BNSS Section 35 still works."""
-    missing_res = client.post(
-        "/api/v1/rag/ask",
-        json={"query": "What is the punishment for cybercrime under BNS Section 420?"},
-    )
-    assert missing_res.status_code == 200
-    missing_data = missing_res.json()
-    assert "Section 420 of the BNS is not in our indexed sources" in missing_data["answer"]
-    assert missing_data["cited_articles"] == []
+    """B6 & B11: Unindexed explicit section/article returns missing-provision message; indexed BNSS Section 35 still works."""
+    for missing_q in [
+        "What is the punishment for cybercrime under BNS Section 420?",
+        "What does Article 999 say?",
+    ]:
+        missing_res = client.post("/api/v1/rag/ask", json={"query": missing_q})
+        assert missing_res.status_code == 200
+        missing_data = missing_res.json()
+        assert (
+            "No such provision was found in the indexed sources. Please check the number in an official copy."
+            in missing_data["answer"]
+        )
+        assert missing_data["cited_articles"] == []
 
     indexed_res = client.post(
         "/api/v1/rag/ask",
@@ -408,4 +412,31 @@ def test_b11_missing_explicit_section_not_answered_from_memory():
     indexed_data = indexed_res.json()
     assert indexed_data["is_out_of_scope"] is False
     assert len(indexed_data["cited_articles"]) >= 1
+
+
+def test_b4_greeting_sets_is_greeting_flag():
+    """B4: Greetings set is_greeting=True so UI hides urgency badge and suggested-action box."""
+    res = client.post("/api/v1/rag/ask", json={"query": "hi"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["is_greeting"] is True
+
+
+def test_b14_rag_rejects_query_over_1500_chars():
+    """B14: Backend enforces 1,500-character maximum with HTTP 422 instead of silent trimming."""
+    res = client.post("/api/v1/rag/ask", json={"query": "A" * 1501})
+    assert res.status_code == 422
+
+
+def test_f1_whisper_auto_detect_restricts_to_en_hi_kn():
+    """F1: Supported languages are strictly en, hi, kn; anything else falls back to en with a notice."""
+    from rag_chain import _normalize_supported_lang
+
+    assert _normalize_supported_lang("hindi") == ("hi", None)
+    assert _normalize_supported_lang("kn") == ("kn", None)
+    assert _normalize_supported_lang("english") == ("en", None)
+
+    code, notice = _normalize_supported_lang("tamil")
+    assert code == "en"
+    assert notice and "English" in notice
 

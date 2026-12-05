@@ -3,20 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Mic, Square, LoaderCircle } from 'lucide-react';
 import { isRagConfigured } from '../services/apiClient';
 
-const languages = ['Kannada', 'Hindi', 'English', 'Tamil'];
-const SPEECH_LANG_MAP = {
-  Kannada: 'kn-IN',
-  Hindi: 'hi-IN',
-  English: 'en-IN',
-  Tamil: 'ta-IN',
-};
+const supportedPrompt = 'Speak in English, Hindi, or Kannada — auto-detected per recording';
 
 export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [language, setLanguage] = useState('English');
 
   const recorder = useRef(null);
   const chunks = useRef([]);
@@ -42,7 +35,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
     []
   );
 
-  function startSpeechCapture(selectedLang) {
+  function startSpeechCapture() {
     transcriptRef.current = '';
     if (typeof window === 'undefined') return;
     const SpeechRecognition =
@@ -52,7 +45,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = SPEECH_LANG_MAP[selectedLang] || 'en-IN';
+      recognition.lang = 'en-IN';
       recognition.onresult = (event) => {
         let combined = '';
         for (let i = 0; i < event.results.length; i += 1) {
@@ -97,7 +90,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
       const r = new MediaRecorder(stream);
       recorder.current = r;
       chunks.current = [];
-      startSpeechCapture(language);
+      startSpeechCapture();
 
       r.ondataavailable = (e) => {
         if (e.data.size) chunks.current.push(e.data);
@@ -110,7 +103,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
         const capturedTranscript = transcriptRef.current;
         recognitionRef.current = null;
         try {
-          await onAudioCaptured?.(blob, language, capturedTranscript);
+          await onAudioCaptured?.(blob, 'auto', capturedTranscript);
         } catch (err) {
           setError(err.message || 'Could not process this recording.');
         } finally {
@@ -131,7 +124,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
   }
 
   const idleSubtext = isRagConfigured
-    ? 'Speak clearly — transcribed via Whisper & routed to RAG'
+    ? supportedPrompt
     : 'Audio stays in this demo session';
 
   return (
@@ -181,20 +174,6 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
             />
           ))}
         </div>
-        <label className="sr-only" htmlFor="voice-lang">
-          Recording language
-        </label>
-        <select
-          id="voice-lang"
-          data-voice-lang
-          value={language}
-          onChange={(e) => setLanguage(e.target.value)}
-          className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm focus:border-orange focus:outline-none"
-        >
-          {languages.map((x) => (
-            <option key={x}>{x}</option>
-          ))}
-        </select>
       </div>
       {error && (
         <p role="alert" className="mt-2 text-sm text-rose-300">

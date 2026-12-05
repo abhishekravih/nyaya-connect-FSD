@@ -5,6 +5,7 @@ Multi-Turn Chat History Rewriting, and Teammate Dual-Contract Compatibility.
 """
 
 import os
+import re
 import hmac
 import time
 import json
@@ -238,8 +239,8 @@ class AskRequest(BaseModel):
     query: str = Field(
         ...,
         min_length=2,
-        max_length=2000,
-        description="The citizen or paralegal legal query",
+        max_length=1500,
+        description="The citizen or paralegal legal query (max 1500 characters)",
         json_schema_extra={"example": "A citizen was kept in police custody for 36 hours without being produced before a magistrate."}
     )
     language: Optional[str] = Field(default="en", description="Preferred language code (e.g. 'en', 'hi')")
@@ -279,6 +280,7 @@ class ComprehensiveRAGResponse(BaseModel):
     consult_lawyer_immediately: bool = False
     prompt_injection_detected: bool = False
     is_out_of_scope: bool = False
+    is_greeting: bool = False
     disclaimer: str = "This platform provides legal literacy and informational guidance, not formal legal advice. Consult a verified advocate for statutory litigation."
     execution_time_seconds: Optional[float] = 0.0
 
@@ -430,6 +432,7 @@ def _format_comprehensive_payload(
         "consult_lawyer_immediately": response.consult_lawyer_immediately,
         "prompt_injection_detected": response.prompt_injection_detected,
         "is_out_of_scope": response.is_out_of_scope,
+        "is_greeting": response.is_greeting,
         "disclaimer": response.disclaimer,
         "execution_time_seconds": elapsed,
     }
@@ -551,13 +554,16 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024
 @app.post("/api/v1/rag/transcribe", tags=["Voice"])
 async def transcribe_voice_question(
     audio_file: Optional[UploadFile] = File(None, description="Recorded browser audio (WebM/WAV/MP3)"),
-    language: str = Form("English", description="Language name or code (English, Hindi, Kannada, Tamil)"),
+    language: str = Form("auto", description="Language code ('auto', 'en', 'hi', 'kn')"),
     browser_transcript: Optional[str] = Form(None, description="Optional browser Web Speech transcript"),
 ):
     """
-    Transcribes recorded voice audio using Groq Whisper (whisper-large-v3-turbo),
-    falling back to browser_transcript when Whisper is unavailable.
+    Transcribes recorded voice audio using Groq Whisper (`whisper-large-v3-turbo`),
+    auto-detecting English, Hindi, or Kannada (falling back to English with a short notice
+    for other languages), or using browser_transcript when Whisper is unavailable.
     """
+    from rag_chain import _normalize_supported_lang
+
     audio_bytes = b""
     filename = "voice_query.webm"
     content_type = "audio/webm"
@@ -581,26 +587,50 @@ async def transcribe_voice_question(
         audio_bytes = b"".join(chunks)
 
     clean_browser = (browser_transcript or "").strip()
+    lang_names = {"en": "English", "hi": "Hindi", "kn": "Kannada"}
 
     if audio_bytes and _get_groq_key():
-        whisper_text = transcribe_audio_with_groq(
+        whisper_res = transcribe_audio_with_groq(
             audio_bytes=audio_bytes,
             filename=filename,
             content_type=content_type,
             language=language,
         )
-        if whisper_text:
+        if isinstance(whisper_res, dict) and whisper_res.get("transcript"):
+            det_code = whisper_res.get("language") or "en"
             return {
-                "transcript": whisper_text,
+                "transcript": whisper_res["transcript"],
                 "source": "groq_whisper",
-                "language": language,
+                "language": det_code,
+                "language_name": lang_names.get(det_code, "English"),
+                "fallback_notice": whisper_res.get("fallback_notice"),
+            }
+        if isinstance(whisper_res, str) and whisper_res.strip():
+            det_code, notice = _normalize_supported_lang(language)
+            return {
+                "transcript": whisper_res.strip(),
+                "source": "groq_whisper",
+                "language": det_code,
+                "language_name": lang_names.get(det_code, "English"),
+                "fallback_notice": notice,
             }
 
     if clean_browser:
+        det_code, notice = _normalize_supported_lang(language)
+        if not language or language.lower() in ("auto", "detect"):
+            if re.search(r"[\u0900-\u097F]", clean_browser):
+                det_code = "hi"
+            elif re.search(r"[\u0C80-\u0CFF]", clean_browser):
+                det_code = "kn"
+            else:
+                det_code = "en"
+            notice = None
         return {
             "transcript": clean_browser,
             "source": "browser_web_speech",
-            "language": language,
+            "language": det_code,
+            "language_name": lang_names.get(det_code, "English"),
+            "fallback_notice": notice,
         }
 
     raise HTTPException(

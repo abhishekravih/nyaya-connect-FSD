@@ -326,36 +326,83 @@ def translate_query_to_english(query: str, language: str = "en") -> str:
     return query
 
 
+def _normalize_supported_lang(raw_lang: Optional[str]) -> Tuple[str, Optional[str]]:
+    """
+    Restricts detected/requested language to English ('en'), Hindi ('hi'), or Kannada ('kn').
+    Returns (code, fallback_notice).
+    """
+    val = (raw_lang or "").strip().lower()
+    if not val or val in ("auto", "detect"):
+        return "en", None
+    mapping = {
+        "en": "en", "en-in": "en", "english": "en",
+        "hi": "hi", "hi-in": "hi", "hindi": "hi",
+        "kn": "kn", "kn-in": "kn", "ka": "kn", "kannada": "kn",
+    }
+    if val in mapping:
+        return mapping[val], None
+    prefix = val[:2]
+    if prefix in mapping:
+        return mapping[prefix], None
+    return "en", "Detected language is outside English, Hindi, or Kannada — defaulting to English."
+
+
 def transcribe_audio_with_groq(
     audio_bytes: bytes,
     filename: str = "voice_query.webm",
     content_type: str = "audio/webm",
-    language: str = "en",
-) -> Optional[str]:
-    """Transcribes recorded browser audio via Groq Whisper (`whisper-large-v3-turbo`)."""
+    language: str = "auto",
+) -> Optional[Dict[str, Any]]:
+    """
+    Transcribes recorded browser audio via Groq Whisper (`whisper-large-v3-turbo`).
+    When language is 'auto' (default), lets Whisper auto-detect spoken language and
+    restricts to en / hi / kn (falling back to English with a short notice otherwise).
+    """
     groq_key = _get_groq_key()
     if not groq_key or not audio_bytes:
         return None
 
-    iso_lang = str(language or "en").strip().lower()[:2]
-    lang_map = {"ka": "kn", "en": "en", "hi": "hi", "kn": "kn", "ta": "ta", "te": "te", "mr": "mr", "bn": "bn"}
-    whisper_lang = lang_map.get(iso_lang, "en")
+    req_lang = (language or "auto").strip().lower()
+    auto_detect = req_lang in ("", "auto", "detect")
+    form_data: Dict[str, Any] = {
+        "model": os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL),
+        "response_format": "verbose_json" if auto_detect else "json",
+    }
+    if not auto_detect:
+        norm_code, _ = _normalize_supported_lang(req_lang)
+        form_data["language"] = norm_code
 
     try:
         res = get_http_client().post(
             GROQ_AUDIO_URL,
             headers={"Authorization": f"Bearer {groq_key}"},
             files={"file": (filename or "voice_query.webm", audio_bytes, content_type or "audio/webm")},
-            data={
-                "model": os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL),
-                "language": whisper_lang,
-                "response_format": "json",
-            },
+            data=form_data,
             timeout=httpx.Timeout(15.0, connect=3.0),
         )
         if res.status_code == 200:
-            text = res.json().get("text", "").strip()
-            return text or None
+            payload = res.json()
+            text = (payload.get("text") or "").strip()
+            if not text:
+                return None
+            if auto_detect:
+                raw_detected = payload.get("language") or ""
+                # Also infer from Indic script if Whisper omits language
+                if not raw_detected:
+                    if re.search(r"[\u0900-\u097F]", text):
+                        raw_detected = "hi"
+                    elif re.search(r"[\u0C80-\u0CFF]", text):
+                        raw_detected = "kn"
+                    else:
+                        raw_detected = "en"
+                detected_code, fallback_notice = _normalize_supported_lang(raw_detected)
+            else:
+                detected_code, fallback_notice = _normalize_supported_lang(req_lang)
+            return {
+                "transcript": text,
+                "language": detected_code,
+                "fallback_notice": fallback_notice,
+            }
         print(f"Groq Whisper HTTP {res.status_code}: {res.text[:180]}")
     except Exception as err:
         print(f"Groq Whisper transcription failed ({err})")
@@ -536,6 +583,10 @@ class RAGLegalResponse(BaseModel):
     is_out_of_scope: bool = Field(
         default=False,
         description="True when query falls outside the Indian legal corpus",
+    )
+    is_greeting: bool = Field(
+        default=False,
+        description="True when query is a conversational greeting",
     )
     generation_mode: str = Field(
         default="offline-fallback",
@@ -1498,15 +1549,13 @@ def _find_missing_explicit_provision(query: str, retrieved_docs: List[Dict[str, 
         if m.group("art_num"):
             num = m.group("art_num").upper()
             ref = f"Article {num}"
-            msg = f"Article {num} of the Constitution of India is not in our indexed sources. Please check the number in an official copy."
         else:
             act = (m.group("act") or m.group("act2") or "").upper()
             num = (m.group("sec_num") or m.group("sec_num2") or "").upper()
             ref = f"{act} Section {num}"
-            msg = f"Section {num} of the {act} is not in our indexed sources. Please check the number in an official copy."
 
         if not any(matches_ref(ref, [p]) for p in all_doc_provs):
-            return msg
+            return "No such provision was found in the indexed sources. Please check the number in an official copy."
 
     return None
 
@@ -1557,6 +1606,7 @@ def _prepare_rag_context(
                 urgency_level="Low",
                 suggested_action="Ask a specific legal question or select one of the suggested prompts above.",
                 consult_lawyer_immediately=False,
+                is_greeting=True,
             ),
             None,
         )
@@ -1690,9 +1740,27 @@ def _prepare_rag_context(
         ]
         history_block = "\n<chat_history>\n" + "\n".join(history_lines) + "\n</chat_history>\n"
 
+    # Detect language per message (Hindi Devanagari, Kannada script, or explicit en/hi/kn)
+    if re.search(r"[\u0900-\u097F]", clean_query):
+        msg_lang = "hi"
+    elif re.search(r"[\u0C80-\u0CFF]", clean_query):
+        msg_lang = "kn"
+    else:
+        msg_lang, _ = _normalize_supported_lang(language)
+
     lang_note = ""
-    if language and not str(language).lower().startswith("en"):
-        lang_note = f"\nRespond in language code '{language}' for the 'answer' and 'suggested_action' fields while keeping all 'article' Citation IDs and 'sentence_ids' exact."
+    if msg_lang == "hi":
+        lang_note = (
+            "\nRespond in Hindi (Devanagari script) for the 'answer' and 'suggested_action' fields. "
+            "Keep all Article and Section numbers in English digits (e.g., Article 21, BNSS Section 35) "
+            "and keep all 'article' Citation IDs and 'sentence_ids' exact."
+        )
+    elif msg_lang == "kn":
+        lang_note = (
+            "\nRespond in Kannada (Kannada script) for the 'answer' and 'suggested_action' fields. "
+            "Keep all Article and Section numbers in English digits (e.g., Article 21, BNSS Section 35) "
+            "and keep all 'article' Citation IDs and 'sentence_ids' exact."
+        )
 
     return None, {
         "clean_query": clean_query,

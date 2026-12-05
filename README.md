@@ -193,6 +193,18 @@ All bookings atomically persist these 4 milestones with exact `DECIMAL(10,2)` ac
 
 ---
 
+## 🌐 Vernacular Translation Configuration (English, Hindi & Kannada)
+
+By default, English queries work out of the box and voice recordings auto-detect English, Hindi, or Kannada via Groq Whisper (`GROQ_API_KEY` in `rag_service/.env`). To enable dedicated backend translation for Hindi (`hi-IN`) and Kannada (`kn-IN`) orchestration routes, set **any one** of the following environment variables in `backend/.env` (never hard-code keys):
+
+- `BHASHINI_API_KEY` (MeitY Bhashini NMT)
+- `GOOGLE_TRANSLATE_API_KEY` (Google Cloud Translation v2)
+- `OPENAI_API_KEY` (OpenAI translation & Whisper fallback)
+
+On startup, `backend/main.py` logs whether vernacular translation is `ENABLED` or `DISABLED`.
+
+---
+
 ## 🧪 Testing & CI Verification
 
 Run the automated test suite locally:

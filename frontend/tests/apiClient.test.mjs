@@ -243,3 +243,20 @@ test('parseBoldSegments parses **text** without literal asterisks', () => {
   const plain = segments.map((s) => s.text).join('');
   assert.equal(plain.includes('*'), false);
 });
+
+test('B10 & B14: validation errors flag isValidationError and enforce 1500-char max', async () => {
+  await assert.rejects(
+    () => api.askLegalQuestion('a'),
+    (err) => err?.isValidationError === true && /at least 2/i.test(err.message)
+  );
+  await assert.rejects(
+    () => api.askLegalQuestion('x'.repeat(1501)),
+    (err) => err?.isValidationError === true && /1,500/i.test(err.message)
+  );
+});
+
+test('F1: detectMessageLanguage detects English, Hindi, Kannada per message', () => {
+  assert.equal(api.detectMessageLanguage('मेरा अधिकार क्या है?'), 'Hindi');
+  assert.equal(api.detectMessageLanguage('ನನ್ನ ಹಕ್ಕುಗಳು ಯಾವುವು?'), 'Kannada');
+  assert.equal(api.detectMessageLanguage('What is Article 21?'), 'English');
+});
