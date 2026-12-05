@@ -63,6 +63,8 @@ export default function ChatWindow() {
   const [hydrated, setHydrated] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showManualVoiceLang, setShowManualVoiceLang] = useState(false);
+  const lastVoiceRef = useRef(null);
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
   const [lastFailedQuery, setLastFailedQuery] = useState('');
@@ -194,6 +196,7 @@ export default function ChatWindow() {
     }
     setMessages([...baseMessages, streamPlaceholder]);
     setError('');
+    setShowManualVoiceLang(false);
     setStatusMessage('Searching legal corpus…');
     setLastFailedQuery('');
     setBusy(true);
@@ -237,15 +240,17 @@ export default function ChatWindow() {
     }
   }
 
-  async function voice(blob, lang, browserTranscript = '') {
+  async function voice(blob, lang = 'auto', browserTranscript = '') {
     if (busy) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
+    lastVoiceRef.current = { blob, browserTranscript };
     setBusy(true);
-    setStatusMessage('Transcribing voice & querying legal corpus…');
+    setStatusMessage('Transcribing voice…');
     setError('');
+    setShowManualVoiceLang(false);
     setLastFailedQuery('');
     const history = buildHistory(messages);
 
@@ -257,34 +262,39 @@ export default function ChatWindow() {
         history,
         controller.signal
       );
-      const transcript =
-        result.transcript || 'Could not transcribe this recording.';
+      const transcript = (result.transcript || '').trim();
+      if (!transcript) {
+        throw new Error('I could not understand the audio. Please try again, or type your question.');
+      }
       if (result.fallback_notice) {
         setError(result.fallback_notice);
       }
+      const perMessageLang = result.lang || detectMessageLanguage(transcript);
+
+      // Step 4: For Hindi and Kannada, put transcript in input box so user can inspect/edit before Send
+      if (perMessageLang === 'Hindi' || perMessageLang === 'Kannada' || !result.rag_response) {
+        setInput(transcript);
+        return;
+      }
+
+      // English voice keeps auto-send flow
       setMessages((m) => [
         ...m,
         { id: createMessageId('usr'), role: 'user', text: transcript },
-      ]);
-      const perMessageLang = result.lang || detectMessageLanguage(transcript);
-      const response =
-        result.rag_response ||
-        (await askLegalQuestion(transcript, perMessageLang, history, controller.signal));
-      setMessages((m) => [
-        ...m,
         {
-          ...response,
+          ...result.rag_response,
           id: createMessageId('ai'),
           role: 'assistant',
           streaming: false,
         },
       ]);
-      if (!response.prompt_injection_detected) {
-        setChatSummary(`${transcript}\n\n${response.answer_text}`);
+      if (!result.rag_response.prompt_injection_detected) {
+        setChatSummary(`${transcript}\n\n${result.rag_response.answer_text}`);
       }
     } catch (e) {
       if (e?.name === 'AbortError') return;
-      setError(e.message || 'Voice question failed.');
+      setError(e.message || 'I could not understand the audio. Please try again, or type your question.');
+      setShowManualVoiceLang(Boolean(lastVoiceRef.current?.blob));
     } finally {
       setStatusMessage('');
       setBusy(false);
@@ -421,6 +431,30 @@ export default function ChatWindow() {
               <RotateCcw size={12} />
               Retry
             </button>
+          )}
+          {showManualVoiceLang && lastVoiceRef.current?.blob && (
+            <div className="flex w-full flex-wrap items-center gap-2 pt-1 text-xs text-rose-100/90">
+              <span className="underline decoration-rose-400/60 underline-offset-2">
+                Choose language manually:
+              </span>
+              {['Kannada', 'Hindi', 'English'].map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    voice(
+                      lastVoiceRef.current.blob,
+                      choice,
+                      lastVoiceRef.current.browserTranscript
+                    )
+                  }
+                  className="rounded-lg border border-rose-400/40 px-2 py-0.5 text-xs font-medium text-rose-100 transition hover:bg-rose-500/20 active:scale-[0.97]"
+                >
+                  {choice}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}

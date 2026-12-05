@@ -29,7 +29,7 @@ GROQ_AUDIO_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_FAST_MODEL = os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b")
 GROQ_GUARD_MODEL = os.getenv("GROQ_GUARD_MODEL", "meta-llama/llama-prompt-guard-2-86m")
-GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
+GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3")
 TEMPERATURE = float(os.getenv("TEMPERATURE", "0.1"))
 
 _http_client: Optional[httpx.Client] = None
@@ -347,16 +347,102 @@ def _normalize_supported_lang(raw_lang: Optional[str]) -> Tuple[str, Optional[st
     return "en", "Detected language is outside English, Hindi, or Kannada — defaulting to English."
 
 
-def _transcript_matches_script(text: str, lang_code: str) -> bool:
-    """Validates that a transcript's script matches the forced language ('en', 'hi', or 'kn')."""
-    if not text or not text.strip():
-        return False
+_SCRIPT_PROMPTS = {
+    "hi": "गिरफ्तारी, जमानत, उपभोक्ता अधिकार और सूचना के अधिकार से जुड़े कानूनी प्रश्न।",
+    "kn": "ಬಂಧನ, ಜಾಮೀನು, ಗ್ರಾಹಕ ಹಕ್ಕುಗಳು ಮತ್ತು ಮಾಹಿತಿ ಹಕ್ಕು ಕುರಿತ ಕಾನೂನು ಪ್ರಶ್ನೆಗಳು.",
+    "en": "Legal questions about constitutional rights, arrest safeguards, consumer protection, and RTI.",
+}
+
+_LONG_SCRIPT_PROMPTS = {
+    "hi": "भारतीय संविधान, अनुच्छेद 21, अनुच्छेद 22, पुलिस गिरफ्तारी, जमानत, उपभोक्ता संरक्षण और आरटीआई से जुड़े कानूनी सवाल।",
+    "kn": "ಭಾರತೀಯ ಸಂವಿಧಾನ, ವಿಧಿ 21, ವಿಧಿ 22, ಪೊಲೀಸ್ ಬಂಧನ, ಜಾಮೀನು, ಗ್ರಾಹಕ ರಕ್ಷಣೆ ಮತ್ತು ಮಾಹಿತಿ ಹಕ್ಕು ಕಾನೂನು ಪ್ರಶ್ನೆಗಳು.",
+    "en": "Indian constitutional rights under Article 21 and Article 22, BNSS arrest safeguards, BNS, CPA consumer complaints, and RTI Act 2005.",
+}
+
+_REPEATED_CHAR_LOOP_RE = re.compile(r"([A-Za-z\u0900-\u0CFF]{2,4})\1{3,}", re.I)
+_REPEATED_WORD_LOOP_RE = re.compile(r"\b(\S+)\b(?:\s+\1\b){2,}", re.I)
+
+
+def _inspect_audio_metadata(audio_bytes: bytes, filename: str, content_type: str) -> Dict[str, Any]:
+    """Extracts container/codec, duration, sample rate, channels, and checks for silence."""
+    info: Dict[str, Any] = {
+        "size_bytes": len(audio_bytes or b""),
+        "container": content_type or (filename.rsplit(".", 1)[-1] if "." in filename else "unknown"),
+        "duration_s": None,
+        "sample_rate": None,
+        "channels": None,
+        "is_silent": len(audio_bytes or b"") < 400,
+    }
+    if audio_bytes and audio_bytes[:4] == b"RIFF" and b"WAVE" in audio_bytes[:16]:
+        try:
+            import io
+            import struct
+            import wave
+
+            with wave.open(io.BytesIO(audio_bytes), "rb") as w:
+                sr = w.getframerate()
+                ch = w.getnchannels()
+                nframes = w.getnframes()
+                sw = w.getsampwidth()
+                dur = round(nframes / float(sr), 3) if sr else 0.0
+                info.update({
+                    "container": f"wav/pcm_{sw * 8}bit",
+                    "duration_s": dur,
+                    "sample_rate": sr,
+                    "channels": ch,
+                })
+                if nframes == 0 or dur < 0.25:
+                    info["is_silent"] = True
+                elif sw == 2:
+                    frames = w.readframes(min(nframes, sr * 10))
+                    samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+                    if samples:
+                        rms = (sum(s * s for s in samples) / len(samples)) ** 0.5
+                        if rms < 35.0:
+                            info["is_silent"] = True
+        except Exception:
+            pass
+    return info
+
+
+def _validate_transcript(text: str, lang_code: str) -> Optional[str]:
+    """
+    Validates a Whisper transcript against the forced language ('en', 'hi', 'kn').
+    Returns None if valid, or a short rejection reason string if invalid.
+    """
+    clean = (text or "").strip()
+    if len(clean) < 3:
+        return "empty_or_too_short"
+    if _REPEATED_CHAR_LOOP_RE.search(clean) or _REPEATED_WORD_LOOP_RE.search(clean):
+        return "decoding_repeat_loop"
+
+    latin_count = len(re.findall(r"[A-Za-z]", clean))
+    dev_count = len(re.findall(r"[\u0900-\u097F]", clean))
+    kan_count = len(re.findall(r"[\u0C80-\u0CFF]", clean))
+    other_indic = len(re.findall(r"[\u0980-\u0C7F\u0D00-\u0DFF]", clean))
+
     if lang_code == "hi":
-        return bool(re.search(r"[\u0900-\u097F]", text)) and not bool(re.search(r"[\u0B80-\u0BFF\u0C80-\u0CFF]", text))
+        if other_indic > 0 or kan_count > 0:
+            return "wrong_script_for_hi"
+        if dev_count == 0 or latin_count > dev_count:
+            return "latin_or_missing_devanagari"
+        return None
+
     if lang_code == "kn":
-        return bool(re.search(r"[\u0C80-\u0CFF]", text)) and not bool(re.search(r"[\u0B80-\u0BFF\u0900-\u097F]", text))
-    # English: must contain ASCII letters and no Indic scripts
-    return bool(re.search(r"[A-Za-z]{2,}", text)) and not bool(re.search(r"[\u0900-\u0DFF]", text))
+        if other_indic > 0 or dev_count > 0:
+            return "wrong_script_for_kn"
+        if kan_count == 0 or latin_count > kan_count:
+            return "latin_or_missing_kannada"
+        return None
+
+    # English
+    if (dev_count + kan_count + other_indic) > 0 or latin_count < 2:
+        return "non_english_script"
+    return None
+
+
+def _transcript_matches_script(text: str, lang_code: str) -> bool:
+    return _validate_transcript(text, lang_code) is None
 
 
 def _rank_supported_languages(payload: Dict[str, Any], text_hint: str = "") -> List[str]:
@@ -402,31 +488,47 @@ def transcribe_audio_with_groq(
     language: str = "auto",
 ) -> Optional[Dict[str, Any]]:
     """
-    Transcribes recorded browser audio via Groq Whisper (`whisper-large-v3-turbo`).
-    Detects language restricted to ('en', 'hi', 'kn'), forces that language in Whisper,
-    validates transcript script, and retries once with the next most likely of the three if invalid.
+    Transcribes recorded browser audio via Groq Whisper (`whisper-large-v3`).
+    Logs audio & decoding diagnostics, restricts language selection to ('en', 'hi', 'kn'),
+    always forces explicit language + script-priming prompt + temperature=0,
+    validates transcript script & loop suppression, and retries cleanly on failure.
     """
     groq_key = _get_groq_key()
     if not groq_key or not audio_bytes:
         return None
 
+    audio_meta = _inspect_audio_metadata(audio_bytes, filename, content_type)
+    if audio_meta["is_silent"]:
+        print(f"[VOICE_DIAG] silent_or_truncated meta={audio_meta}")
+        return {
+            "transcript": "",
+            "language": "en",
+            "error": "I could not hear you. Please speak closer to the microphone.",
+        }
+
     model_id = os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL)
     headers = {"Authorization": f"Bearer {groq_key}"}
 
-    def _call_whisper(lang_param: Optional[str], resp_fmt: str) -> Optional[Dict[str, Any]]:
-        data: Dict[str, Any] = {"model": model_id, "response_format": resp_fmt}
+    def _call_whisper(lang_param: Optional[str], resp_fmt: str, prompt_text: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        data: Dict[str, Any] = {
+            "model": model_id,
+            "response_format": resp_fmt,
+            "temperature": "0",
+        }
         if lang_param:
             data["language"] = lang_param
+        if prompt_text:
+            data["prompt"] = prompt_text
         res = get_http_client().post(
             GROQ_AUDIO_URL,
             headers=headers,
             files={"file": (filename or "voice_query.webm", audio_bytes, content_type or "audio/webm")},
             data=data,
-            timeout=httpx.Timeout(15.0, connect=3.0),
+            timeout=httpx.Timeout(20.0, connect=3.0),
         )
         if res.status_code == 200:
             return res.json()
-        print(f"Groq Whisper HTTP {res.status_code}: {res.text[:180]}")
+        print(f"[VOICE_DIAG] whisper_http_{res.status_code} model={model_id} body={res.text[:180]}")
         return None
 
     try:
@@ -436,34 +538,50 @@ def transcribe_audio_with_groq(
         if not auto_detect:
             norm_code, fallback_notice = _normalize_supported_lang(req_lang)
             candidates = [norm_code] + [c for c in ("en", "hi", "kn") if c != norm_code]
+            probe_probs = None
         else:
             probe = _call_whisper(None, "verbose_json")
             if not probe:
                 return None
+            probe_probs = probe.get("language_probs") or probe.get("language_probabilities") or probe.get("language")
             candidates = _rank_supported_languages(probe, text_hint=(probe.get("text") or ""))
             fallback_notice = None
 
-        # Force top candidate among (en, hi, kn), validate script, and retry once with next candidate if invalid
-        for attempt_idx, cand in enumerate(candidates[:2]):
-            forced = _call_whisper(cand, "json")
+        # Attempt plan: (cand[0], short prompt), (cand[1], short prompt), (cand[0], longer prompt)
+        attempts: List[Tuple[str, str]] = [
+            (candidates[0], _SCRIPT_PROMPTS.get(candidates[0], "")),
+        ]
+        if len(candidates) > 1:
+            attempts.append((candidates[1], _SCRIPT_PROMPTS.get(candidates[1], "")))
+        attempts.append((candidates[0], _LONG_SCRIPT_PROMPTS.get(candidates[0], "")))
+
+        for attempt_idx, (cand, prompt_text) in enumerate(attempts):
+            forced = _call_whisper(cand, "json", prompt_text=prompt_text)
             if not forced:
                 continue
             text = (forced.get("text") or "").strip()
-            if _transcript_matches_script(text, cand):
+            reject_reason = _validate_transcript(text, cand)
+            print(
+                f"[VOICE_DIAG] attempt={attempt_idx + 1} model={model_id} "
+                f"dur={audio_meta['duration_s']}s sr={audio_meta['sample_rate']} ch={audio_meta['channels']} "
+                f"codec={audio_meta['container']} size={audio_meta['size_bytes']} "
+                f"probs={probe_probs} chosen={cand} forced=True "
+                f"reject={reject_reason} raw_transcript={text[:120]!r}"
+            )
+            if reject_reason is None:
                 return {
                     "transcript": text,
                     "language": cand,
                     "fallback_notice": fallback_notice,
                 }
-            print(f"⚠️ Whisper transcript script mismatch for forced='{cand}' (attempt {attempt_idx + 1}); retrying...")
 
         return {
             "transcript": "",
             "language": candidates[0] if candidates else "en",
-            "error": "I could not understand the audio. Please try again or type your question.",
+            "error": "I could not understand the audio. Please try again, or type your question.",
         }
     except Exception as err:
-        print(f"Groq Whisper transcription failed ({err})")
+        print(f"[VOICE_DIAG] Groq Whisper transcription failed ({err})")
     return None
 
 _INVISIBLE_CHARS_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")

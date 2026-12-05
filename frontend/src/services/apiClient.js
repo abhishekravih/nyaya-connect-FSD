@@ -411,12 +411,11 @@ export async function submitVoiceQuery(
         : language === 'kn'
         ? 'Kannada'
         : detectMessageLanguage(transcript));
-    const rag_response = await askLegalQuestion(
-      transcript,
-      detectedLang,
-      chatHistory,
-      signal
-    );
+    // Step 4: Auto-send only for English; for Hindi and Kannada, let user inspect/edit transcript first
+    const rag_response =
+      detectedLang === 'English'
+        ? await askLegalQuestion(transcript, detectedLang, chatHistory, signal)
+        : null;
     return {
       transcript,
       source,

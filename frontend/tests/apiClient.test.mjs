@@ -226,6 +226,7 @@ test('stripSentenceIdMarkers removes single, range, dash, and translated sentenc
     'Multiple clauses (P2-S1, P2-S2) are cited.',
     'Safeguards (Article 22, Clause (1) – P1-S4) apply.',
     'गिरफ्तारी के अधिकार P2-S1 से P2-S5 लागू होते हैं।',
+    'ಬಂಧನದ ಹಕ್ಕುಗಳು P2-S1 ರಿಂದ P2-S5 ಅನ್ವಯಿಸುತ್ತವೆ.',
   ];
   for (const text of inputs) {
     const cleaned = api.stripSentenceIdMarkers(text);
@@ -286,4 +287,33 @@ test('B22 & B23: Provision not found badge and hidden lawyer CTA on missing/OOS 
   );
   assert.equal(oosMeta.statusPillText, 'Out of Scope · Outside Indian Legal Corpus');
   assert.equal(oosMeta.showLawyerCta, false);
+});
+
+test('Voice hi/kn transcription returns transcript for review without auto-calling RAG', async () => {
+  const originalFetch = globalThis.fetch;
+  let ragCalled = false;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/voice/transcribe')) {
+      return new Response(
+        JSON.stringify({
+          transcript: 'ನನ್ನನ್ನು ಬಂಧಿಸಿದರೆ ನನಗೆ ಯಾವ ಹಕ್ಕುಗಳಿವೆ?',
+          source: 'groq_whisper',
+          language: 'kn',
+          language_name: 'Kannada',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    ragCalled = true;
+    throw new Error('RAG must not be auto-called for Kannada/Hindi voice transcripts');
+  };
+
+  try {
+    const res = await api.submitVoiceQuery(new Blob(['audio'], { type: 'audio/webm' }), 'auto', '');
+    assert.equal(res.lang, 'Kannada');
+    assert.equal(res.rag_response, null);
+    assert.equal(ragCalled, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

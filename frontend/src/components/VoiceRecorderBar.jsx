@@ -16,6 +16,8 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
   const transcriptRef = useRef('');
+  const recordStartRef = useRef(0);
+  const stopTimerRef = useRef(null);
 
   useEffect(() => {
     if (!recording) return undefined;
@@ -25,6 +27,7 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
 
   useEffect(
     () => () => {
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       try {
         recognitionRef.current?.abort();
@@ -66,14 +69,19 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
   async function toggle() {
     setError('');
     if (recording) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      recorder.current?.stop();
+      const elapsed = Date.now() - recordStartRef.current;
+      const minRemaining = Math.max(0, 1000 - elapsed);
+      const tailDelay = minRemaining + 400;
       setRecording(false);
       setBusy(true);
+      stopTimerRef.current = setTimeout(() => {
+        try {
+          recognitionRef.current?.stop();
+        } catch {
+          // ignore
+        }
+        recorder.current?.stop();
+      }, tailDelay);
       return;
     }
 
@@ -85,9 +93,26 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
         throw new Error('Voice recording is not supported in this browser.');
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       streamRef.current = stream;
-      const r = new MediaRecorder(stream);
+      const preferredMime =
+        typeof MediaRecorder.isTypeSupported === 'function' &&
+        MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : typeof MediaRecorder.isTypeSupported === 'function' &&
+            MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const r = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       recorder.current = r;
       chunks.current = [];
       startSpeechCapture();
@@ -102,6 +127,11 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
         streamRef.current = null;
         const capturedTranscript = transcriptRef.current;
         recognitionRef.current = null;
+        if (blob.size < 400) {
+          setError('I could not hear you. Please speak closer to the microphone.');
+          setBusy(false);
+          return;
+        }
         try {
           await onAudioCaptured?.(blob, 'auto', capturedTranscript);
         } catch (err) {
@@ -111,7 +141,8 @@ export default function VoiceRecorderBar({ onAudioCaptured, disabled }) {
         }
       };
 
-      r.start();
+      recordStartRef.current = Date.now();
+      r.start(250);
       setSeconds(0);
       setRecording(true);
     } catch (err) {

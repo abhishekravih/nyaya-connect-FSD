@@ -644,7 +644,7 @@ def test_b27_voice_restricts_to_en_hi_kn_and_retries_invalid_script(monkeypatch)
             return FakeResp(200, {"text": "अनुच्छेद 21 क्या है?"})
 
     monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeHindiClient())
-    hi_res = rag_chain.transcribe_audio_with_groq(b"fake-hi-audio", language="auto")
+    hi_res = rag_chain.transcribe_audio_with_groq(b"fake-hi-audio" * 40, language="auto")
     assert hi_res["language"] == "hi"
     assert "अनुच्छेद 21" in hi_res["transcript"]
     assert calls[-1] == "hi"
@@ -665,11 +665,11 @@ def test_b27_voice_restricts_to_en_hi_kn_and_retries_invalid_script(monkeypatch)
             return FakeResp(200, {"text": "ನನ್ನ ಹಕ್ಕುಗಳು ಯಾವುವು?"})
 
     monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeKannadaRetryClient())
-    kn_res = rag_chain.transcribe_audio_with_groq(b"fake-kn-audio", language="auto")
+    kn_res = rag_chain.transcribe_audio_with_groq(b"fake-kn-audio" * 40, language="auto")
     assert kn_res["language"] == "kn"
     assert "ಹಕ್ಕುಗಳು" in kn_res["transcript"]
 
-    # 3. Both attempts return invalid script -> clean user-safe error
+    # 3. All retries fail with invalid script -> clean user-safe error
     class FakeInvalidClient:
         def post(self, url, headers=None, files=None, data=None, timeout=None):
             if data.get("language") is None:
@@ -677,12 +677,25 @@ def test_b27_voice_restricts_to_en_hi_kn_and_retries_invalid_script(monkeypatch)
             return FakeResp(200, {"text": "தமிழ்"})
 
     monkeypatch.setattr(rag_chain, "get_http_client", lambda: FakeInvalidClient())
-    bad_res = rag_chain.transcribe_audio_with_groq(b"fake-bad-audio", language="auto")
-    assert bad_res["error"] == "I could not understand the audio. Please try again or type your question."
+    bad_res = rag_chain.transcribe_audio_with_groq(b"fake-bad-audio" * 40, language="auto")
+    assert bad_res["error"] == "I could not understand the audio. Please try again, or type your question."
+
+
+def test_voice_transcript_validation_rejects_latin_tamil_loops_and_short():
+    """Voice validation rejects Latin-for-kn, Tamil-for-kn, repeated loop 'Nannannnobandishishidharay nannayayayayawakakugugaloo', and short/empty text."""
+    from rag_chain import _validate_transcript
+
+    assert _validate_transcript("Nannannnobandishishidharay nannayayayayawakakugugaloo", "kn") is not None
+    assert _validate_transcript("Nannannno idhe", "kn") == "latin_or_missing_kannada"
+    assert _validate_transcript("தமிழ் உரை", "kn") == "wrong_script_for_kn"
+    assert _validate_transcript("hi", "en") == "empty_or_too_short"
+    assert _validate_transcript("", "hi") == "empty_or_too_short"
+    assert _validate_transcript("ಗಿರಫ್ತಾರ್ ಆದಾಗ ನನ್ನ ಹಕ್ಕುಗಳು ಯಾವುವು?", "kn") is None
+    assert _validate_transcript("गिरफ्तार होने पर मेरे क्या अधिकार हैं?", "hi") is None
 
 
 def test_b28_strips_dash_and_translated_range_sentence_ids():
-    """B28: Strips '(Article 22, Clause (1) – P1-S4)' and 'P2-S1 से P2-S5' cleanly."""
+    """B28: Strips '(Article 22, Clause (1) – P1-S4)', 'P2-S1 से P2-S5', and 'P2-S1 ರಿಂದ P2-S5' cleanly."""
     import re
     from rag_chain import strip_sentence_id_markers
 
@@ -694,4 +707,8 @@ def test_b28_strips_dash_and_translated_range_sentence_ids():
     s2 = strip_sentence_id_markers("गिरफ्तारी के अधिकार लागू होते हैं P2-S1 से P2-S5।")
     assert not re.search(r"P\d+-S\d+", s2)
     assert "से" not in s2
+
+    s3 = strip_sentence_id_markers("ಬಂಧನದ ಹಕ್ಕುಗಳು ಅನ್ವಯಿಸುತ್ತವೆ P2-S1 ರಿಂದ P2-S5.")
+    assert not re.search(r"P\d+-S\d+", s3)
+    assert "ರಿಂದ" not in s3
 
