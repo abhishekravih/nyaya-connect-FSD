@@ -712,3 +712,146 @@ def test_b28_strips_dash_and_translated_range_sentence_ids():
     assert not re.search(r"P\d+-S\d+", s3)
     assert "ರಿಂದ" not in s3
 
+
+@pytest.mark.parametrize("lang,sample", [
+    ("en", "Rights apply (P1-S2) and (P1-S3). Also see (P4-S1, P4-S2) and (P4-S3)."),
+    ("hi", "गिरफ्तारी पर अधिकार लागू होते हैं (P1-S2) और (P4-S1, P4-S2) तथा (P2-S2); (ii) लागू है।"),
+    ("kn", "ಬಂಧನದ ಹಕ್ಕುಗಳು (P1-S2) – (P2-S8) ಮತ್ತು (P2-S2); (ii) ಅನ್ವಯವಾಗುತ್ತವೆ."),
+])
+def test_bug_a_strip_markers_all_regressions_stream_and_non_stream(lang, sample, monkeypatch):
+    """BUG A: strip_markers removes all observed EN/HI/KN marker forms cleanly in non-stream and SSE stream."""
+    import json
+    import re
+    import rag_chain
+
+    cleaned = rag_chain.strip_markers(sample)
+    assert not re.search(r"P\d+-S\d+", cleaned)
+    assert "  " not in cleaned
+    assert "; (ii)" not in cleaned
+    if "(ii)" in sample:
+        assert "(ii)" in cleaned
+
+    # Also exercise non-streaming (/api/v1/rag/ask) and streaming (/api/v1/rag/ask/stream) exit points
+    fake_resp = rag_chain.RAGLegalResponse(
+        query="What are my rights when arrested?",
+        answer=sample,
+        cited_articles=[
+            rag_chain.CitedArticle(article="Article 22", part="Part III", exact_quote="Protection against arrest")
+        ],
+        recommended_case_category="Criminal",
+        urgency_level="High",
+        suggested_action=f"Consult a lawyer ({'P1-S2'}; {'P4-S1, P4-S2'}).",
+        consult_lawyer_immediately=True,
+    )
+    monkeypatch.setattr(rag_chain, "ask_constitutional_rag", lambda *a, **kw: fake_resp)
+
+    def _fake_stream(*a, **kw):
+        yield ("status", {"message": "Generating"})
+        for tok in ["Rights ", "apply ", "(P1-S2) ", "and (P4-S1, P4-S2) ", "(P2-S2); (ii)."]:
+            yield ("token", {"delta": rag_chain.strip_markers(tok, strip_edges=False)})
+        yield ("done", fake_resp)
+
+    monkeypatch.setattr(rag_chain, "stream_constitutional_rag", _fake_stream)
+
+    headers = {"x-internal-api-key": os.getenv("RAG_INTERNAL_API_KEY", "")}
+    # Non-stream
+    res = client.post("/api/v1/rag/ask", json={"query": "arrest rights", "top_k": 3}, headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert not re.search(r"P\d+-S\d+", body["answer"])
+    assert not re.search(r"P\d+-S\d+", body["suggested_action"])
+    assert "; (ii)" not in body["answer"]
+
+    # Stream
+    with client.stream("POST", "/api/v1/rag/ask/stream", json={"query": "arrest rights stream", "top_k": 3}, headers=headers) as sres:
+        assert sres.status_code == 200
+        raw_sse = "".join(sres.iter_text())
+    assert not re.search(r"P\d+-S\d+", raw_sse)
+
+
+def test_bug_b_hindi_voice_forced_devanagari_with_prompt(monkeypatch):
+    """BUG B: Hindi voice forces language='hi', uses Hindi Devanagari prompt, returns Devanagari transcript, and logs [VOICE_DIAG]."""
+    import rag_chain
+
+    monkeypatch.setenv("GROQ_API_KEY", "dummy-key")
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, headers=None, files=None, data=None, timeout=None):
+        calls.append(dict(data or {}))
+        return FakeResp(
+            200,
+            {
+                "language": "hi",
+                "duration": 2.4,
+                "text": "गिरफ्तार होने पर मेरे क्या अधिकार हैं?",
+            },
+        )
+
+    import struct
+    monkeypatch.setattr(rag_chain.get_http_client(), "post", fake_post)
+    pcm = b"\x00\x04" * 8000
+    wav_stub = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(pcm)) + pcm
+    res = rag_chain.transcribe_audio_with_groq(wav_stub, "hindi_test.wav", "audio/wav", language="hi")
+    assert res["language"] == "hi"
+    assert res["transcript"] == "गिरफ्तार होने पर मेरे क्या अधिकार हैं?"
+    assert len(calls) == 1
+    assert calls[0]["language"] == "hi"
+    assert "कानूनी" in calls[0]["prompt"]
+
+
+def test_bug_c_voice_language_matches_transcript_across_refusals_and_answers():
+    """BUG C: Out-of-scope, missing-provision, prompt-injection, and LLM-failed answers & suggested_action localize to transcript language."""
+    import rag_chain
+
+    for lang, expected_char_range in [("hi", ("\u0900", "\u097f")), ("kn", ("\u0c80", "\u0cff"))]:
+        for kind in ("oos", "missing_provision", "prompt_injection", "llm_failed"):
+            resp = rag_chain._localized_error_response("test", lang, kind)
+            assert any(expected_char_range[0] <= ch <= expected_char_range[1] for ch in resp.answer)
+            assert any(expected_char_range[0] <= ch <= expected_char_range[1] for ch in resp.suggested_action)
+
+
+def test_bug_d_llm_failure_never_dumps_chunks_and_bad_translation_aborts(monkeypatch):
+    """BUG D: (a) Failed LLM never dumps 'Based on ... • ...' chunk text; (b) bad hi/kn->en translation aborts before RAG."""
+    import rag_chain
+
+    # (a) Failed LLM path returns clean message without raw chunk bullet dumps
+    docs = [{"text": "BNSS Section 60 details.", "metadata": {"article_number": "BNSS 2023 Section 60", "source": "BNSS 2023"}}]
+    resp_en = rag_chain._generate_offline_fallback_response("arrest rights", docs, msg_lang="en", llm_failed=True, failure_reason="test_429")
+    assert "Based on" not in resp_en.answer
+    assert "•" not in resp_en.answer
+    assert "try again or rephrase" in resp_en.answer.lower()
+
+    resp_hi = rag_chain._generate_offline_fallback_response("गिरफ्तार अधिकार", docs, msg_lang="hi", llm_failed=True, failure_reason="test_429")
+    assert "Based on" not in resp_hi.answer
+    assert "•" not in resp_hi.answer
+    assert any("\u0900" <= ch <= "\u097f" for ch in resp_hi.answer)
+
+    # (b) Unsensible translation for hi/kn skips hybrid_retrieve and asks user to edit transcript
+    monkeypatch.setenv("GROQ_API_KEY", "dummy-key")
+    monkeypatch.setattr(rag_chain, "detect_prompt_injection_ml", lambda *a, **kw: None)
+    monkeypatch.setattr(rag_chain, "translate_query_to_english", lambda q, *a, **kw: "Nannannnobandishishidharay")
+
+    def _must_not_retrieve(*args, **kwargs):
+        raise AssertionError("hybrid_retrieve must not be called when translated query is unsensible")
+
+    monkeypatch.setattr(rag_chain, "hybrid_retrieve", _must_not_retrieve)
+    early, prepared = rag_chain._prepare_rag_context(
+        "ನನ್ನನ್ನು ಬಂಧಿಸಿದರೆ ನನಗೆ ಯಾವ ಹಕ್ಕುಗಳಿವೆ?",
+        chat_history=None,
+        top_k=3,
+        language="kn",
+    )
+    assert prepared is None
+    assert early is not None
+    assert any("\u0c80" <= ch <= "\u0cff" for ch in early.answer)
+
+

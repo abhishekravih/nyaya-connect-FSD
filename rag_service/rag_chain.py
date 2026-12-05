@@ -348,16 +348,36 @@ def _normalize_supported_lang(raw_lang: Optional[str]) -> Tuple[str, Optional[st
 
 
 _SCRIPT_PROMPTS = {
-    "hi": "गिरफ्तारी, जमानत, उपभोक्ता अधिकार और सूचना के अधिकार से जुड़े कानूनी प्रश्न।",
+    "hi": "यह हिंदी भाषा में कानूनी प्रश्न है। गिरफ्तारी, जमानत, अधिकार, पुलिस और संविधान के बारे में देवनागरी लिपि में लिखें।",
     "kn": "ಬಂಧನ, ಜಾಮೀನು, ಗ್ರಾಹಕ ಹಕ್ಕುಗಳು ಮತ್ತು ಮಾಹಿತಿ ಹಕ್ಕು ಕುರಿತ ಕಾನೂನು ಪ್ರಶ್ನೆಗಳು.",
     "en": "Legal questions about constitutional rights, arrest safeguards, consumer protection, and RTI.",
 }
 
 _LONG_SCRIPT_PROMPTS = {
-    "hi": "भारतीय संविधान, अनुच्छेद 21, अनुच्छेद 22, पुलिस गिरफ्तारी, जमानत, उपभोक्ता संरक्षण और आरटीआई से जुड़े कानूनी सवाल।",
+    "hi": "भारतीय संविधान, अनुच्छेद 21, अनुच्छेद 22, पुलिस गिरफ्तारी, जमानत, उपभोक्ता संरक्षण और आरटीआई से जुड़े कानूनी सवाल देवनागरी लिपि में लिखें।",
     "kn": "ಭಾರತೀಯ ಸಂವಿಧಾನ, ವಿಧಿ 21, ವಿಧಿ 22, ಪೊಲೀಸ್ ಬಂಧನ, ಜಾಮೀನು, ಗ್ರಾಹಕ ರಕ್ಷಣೆ ಮತ್ತು ಮಾಹಿತಿ ಹಕ್ಕು ಕಾನೂನು ಪ್ರಶ್ನೆಗಳು.",
     "en": "Indian constitutional rights under Article 21 and Article 22, BNSS arrest safeguards, BNS, CPA consumer complaints, and RTI Act 2005.",
 }
+
+_HINDI_FAMILY_LANGS = {"ur", "urdu", "mr", "marathi", "ne", "nepali", "pa", "punjabi"}
+_DRAVIDIAN_FAMILY_LANGS = {"ta", "tamil", "te", "telugu", "ml", "malayalam"}
+
+
+def _detect_script_name(text: str) -> str:
+    """Identifies the dominant Unicode script of a transcript for voice diagnostic logging."""
+    s = (text or "").strip()
+    if not s:
+        return "Empty"
+    counts = {
+        "Devanagari": len(re.findall(r"[\u0900-\u097F]", s)),
+        "Kannada": len(re.findall(r"[\u0C80-\u0CFF]", s)),
+        "Tamil": len(re.findall(r"[\u0B80-\u0BFF]", s)),
+        "Arabic/Urdu": len(re.findall(r"[\u0600-\u06FF]", s)),
+        "OtherIndic": len(re.findall(r"[\u0980-\u0B7F\u0D00-\u0DFF]", s)),
+        "Latin": len(re.findall(r"[A-Za-z]", s)),
+    }
+    best = max(counts, key=lambda k: counts[k])
+    return best if counts[best] > 0 else "Punctuation/Digits"
 
 _REPEATED_CHAR_LOOP_RE = re.compile(r"([A-Za-z\u0900-\u0CFF]{2,4})\1{3,}", re.I)
 _REPEATED_WORD_LOOP_RE = re.compile(r"\b(\S+)\b(?:\s+\1\b){2,}", re.I)
@@ -424,14 +444,15 @@ def _validate_transcript(text: str, lang_code: str) -> Optional[str]:
     if lang_code == "hi":
         if other_indic > 0 or kan_count > 0:
             return "wrong_script_for_hi"
-        if dev_count == 0 or latin_count > dev_count:
+        # Allow legitimate Hindi queries containing short English legal acronyms (e.g. FIR, RTI, Article)
+        if dev_count == 0 or (latin_count > dev_count and not (dev_count >= 3 and dev_count * 2 >= latin_count)):
             return "latin_or_missing_devanagari"
         return None
 
     if lang_code == "kn":
         if other_indic > 0 or dev_count > 0:
             return "wrong_script_for_kn"
-        if kan_count == 0 or latin_count > kan_count:
+        if kan_count == 0 or (latin_count > kan_count and not (kan_count >= 3 and kan_count * 2 >= latin_count)):
             return "latin_or_missing_kannada"
         return None
 
@@ -464,11 +485,15 @@ def _rank_supported_languages(payload: Dict[str, Any], text_hint: str = "") -> L
                     ranked.append(fallback_c)
             return ranked
 
-    raw_det = payload.get("language") or ""
+    raw_det = (payload.get("language") or "").strip().lower()
     det_code, det_notice = _normalize_supported_lang(raw_det)
     order: List[str] = []
     if det_notice is None and raw_det:
         order.append(det_code)
+    elif raw_det in _HINDI_FAMILY_LANGS or re.search(r"[\u0600-\u06FF\u0900-\u097F]", text_hint):
+        order.append("hi")
+    elif raw_det in _DRAVIDIAN_FAMILY_LANGS or re.search(r"[\u0C80-\u0CFF]", text_hint):
+        order.append("kn")
     if re.search(r"[\u0900-\u097F]", text_hint):
         if "hi" not in order:
             order.append("hi")
@@ -560,13 +585,14 @@ def transcribe_audio_with_groq(
             if not forced:
                 continue
             text = (forced.get("text") or "").strip()
+            script_name = _detect_script_name(text)
             reject_reason = _validate_transcript(text, cand)
             print(
                 f"[VOICE_DIAG] attempt={attempt_idx + 1} model={model_id} "
                 f"dur={audio_meta['duration_s']}s sr={audio_meta['sample_rate']} ch={audio_meta['channels']} "
                 f"codec={audio_meta['container']} size={audio_meta['size_bytes']} "
-                f"probs={probe_probs} chosen={cand} forced=True "
-                f"reject={reject_reason} raw_transcript={text[:120]!r}"
+                f"probs={probe_probs} chosen={cand} forced=True script={script_name} "
+                f"validation_failed={reject_reason} raw_transcript={text[:120]!r}"
             )
             if reject_reason is None:
                 return {
@@ -1176,28 +1202,50 @@ def verify_prose_citations(answer: str, docs: List[Dict[str, Any]]) -> Tuple[str
     return cleaned, removed
 
 
-_SENTENCE_ID_GROUP_RE = re.compile(
-    r"\s*[\(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\s*[\)\]]",
+_MARKER_CHAIN_RE = re.compile(
+    r"\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]]"
+    r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])*",
     re.I,
 )
-_SENTENCE_ID_BARE_RE = re.compile(
-    r"(?:[,;\s]*[–—-]\s*)?\bP\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\b",
+_MARKER_INSIDE_OR_BARE_RE = re.compile(
+    r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
     re.I,
 )
 
 
-def strip_sentence_id_markers(text: str, strip_edges: bool = True) -> str:
-    """Strips internal [P1-S1]/(P1-S2)/(Article 22, Clause (1) – P1-S4)/P2-S1 से P2-S5 markers and cleans whitespace."""
+def strip_markers(text: str, strip_edges: bool = True) -> str:
+    """
+    Single canonical marker stripper: removes P\\d+-S\\d+ markers everywhere
+    (lists, ranges with any connector word/script, inside larger brackets, after dashes),
+    plus leftover empty brackets, dangling dashes/semicolons, and double spaces.
+    """
     if not text:
         return text
-    cleaned = _SENTENCE_ID_GROUP_RE.sub("", text)
-    cleaned = _SENTENCE_ID_BARE_RE.sub("", cleaned)
-    cleaned = re.sub(r"\s*[–—-]\s*(?=[)\]])", "", cleaned)
+    cleaned = re.sub(
+        r"([\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))",
+        r"\1 ",
+        text,
+        flags=re.I,
+    )
+    cleaned = _MARKER_CHAIN_RE.sub("", cleaned)
+    cleaned = _MARKER_INSIDE_OR_BARE_RE.sub("", cleaned)
+    # Remove any stray P\d+-S\d+ token that survived adjacent punctuation
+    cleaned = re.sub(r"\bP\d+-S\d+\b", "", cleaned, flags=re.I)
+    # Clean dangling separators left before '(' (e.g. '(P2-S2); (ii)' -> '(ii)') or at start
+    cleaned = re.sub(r"(?:^|(?<=\s))[;,–—-]+\s*(?=[\(\[])", "", cleaned)
+    cleaned = re.sub(r"^\s*[;,–—-]+\s*", "", cleaned)
+    # Clean dangling separators before ')' or ']' (e.g. '(Article 22, Clause (1) – )')
+    cleaned = re.sub(r"\s*[,;–—-]+\s*(?=[)\]])", "", cleaned)
+    # Clean empty brackets
     cleaned = re.sub(r"\(\s*\)|\[\s*\]", "", cleaned)
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r" *\n *", "\n", cleaned)
     return cleaned.strip() if strip_edges else cleaned
+
+
+# Backwards-compatible alias
+strip_sentence_id_markers = strip_markers
 
 
 _KNOWN_ENTITIES_FOR_PROSE_CHECK = [
@@ -1780,61 +1828,161 @@ def _prioritize_docs_for_presentation(query: str, docs: List[Dict[str, Any]]) ->
     return primary + secondary
 
 
+_LOCALIZED_MESSAGES: Dict[str, Dict[str, Tuple[str, str]]] = {
+    "llm_failed": {
+        "en": (
+            "I could not answer this reliably. Please try again or rephrase.",
+            "Consult a verified advocate, or call NALSA on 15100.",
+        ),
+        "hi": (
+            "मैं इस प्रश्न का विश्वसनीय उत्तर नहीं दे सका। कृपया पुनः प्रयास करें या अपना प्रश्न दूसरे शब्दों में पूछें।",
+            "किसी सत्यापित अधिवक्ता से परामर्श करें या NALSA हेल्पलाइन 15100 पर कॉल करें।",
+        ),
+        "kn": (
+            "ಈ ಪ್ರಶ್ನೆಗೆ ವಿಶ್ವಾಸಾರ್ಹ ಉತ್ತರ ನೀಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ಪ್ರಶ್ನೆಯನ್ನು ಬೇರೆ ರೀತಿಯಲ್ಲಿ ಕೇಳಿ.",
+            "ಪರಿಶೀಲಿಸಿದ ವಕೀಲರನ್ನು ಸಂಪರ್ಕಿಸಿ ಅಥವಾ NALSA ಸಹಾಯವಾಣಿ 15100 ಗೆ ಕರೆ ಮಾಡಿ.",
+        ),
+    },
+    "unsensible_translation": {
+        "en": (
+            "I could not understand the translated question. Please edit the transcript into a clear question and try again.",
+            "Edit the question in the text box above and press Send.",
+        ),
+        "hi": (
+            "अनुवादित प्रश्न स्पष्ट नहीं है। कृपया ऊपर दिए गए बॉक्स में पाठ को सुधारें और फिर से भेजें।",
+            "ऊपर दिए गए टेक्स्ट बॉक्स में प्रश्न को ठीक करके दोबारा भेजें।",
+        ),
+        "kn": (
+            "ಅನುವಾದಿಸಿದ ಪ್ರಶ್ನೆ ಸ್ಪಷ್ಟವಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೇಲಿನ ಪೆಟ್ಟಿಗೆಯಲ್ಲಿ ಪಠ್ಯವನ್ನು ಸರಿಪಡಿಸಿ ಮತ್ತೆ ಕಳುಹಿಸಿ.",
+            "ಮೇಲಿನ ಪಠ್ಯ ಪೆಟ್ಟಿಗೆಯಲ್ಲಿ ಪ್ರಶ್ನೆಯನ್ನು ಸರಿಪಡಿಸಿ ಮತ್ತೆ ಕಳುಹಿಸಿ.",
+        ),
+    },
+    "oos": {
+        "en": (
+            "The provided Indian legal corpus does not contain sufficient verified textual grounding "
+            "to answer this query with high confidence. The matter appears to be either outside Indian law "
+            "or outside the constitutional and statutory provisions currently indexed in NyayaConnect.",
+            "Consult a verified advocate on NyayaConnect or approach the District Legal Services Authority (DLSA).",
+        ),
+        "hi": (
+            "उपलब्ध भारतीय कानूनी स्रोतों में इस प्रश्न का उत्तर देने के लिए पर्याप्त पाठ नहीं है। यह विषय या तो भारतीय कानून से बाहर है या अभी हमारे इंडेक्स में शामिल नहीं है।",
+            "NyayaConnect पर किसी सत्यापित अधिवक्ता से परामर्श करें या जिला विधिक सेवा प्राधिकरण (DLSA) से संपर्क करें।",
+        ),
+        "kn": (
+            "ಲಭ್ಯವಿರುವ ಭಾರತೀಯ ಕಾನೂನು ಮೂಲಗಳಲ್ಲಿ ಈ ಪ್ರಶ್ನೆಗೆ ಉತ್ತರಿಸಲು ಸಾಕಷ್ಟು ಆಧಾರವಿಲ್ಲ. ಈ ವಿಷಯವು ಭಾರತೀಯ ಕಾನೂನಿನ ಹೊರಗಿದೆ ಅಥವಾ ಪ್ರಸ್ತುತ ನಮ್ಮ ಸೂಚ್ಯಂಕದಲ್ಲಿಲ್ಲ.",
+            "NyayaConnect ನಲ್ಲಿ ಪರಿಶೀಲಿಸಿದ ವಕೀಲರನ್ನು ಸಂಪರ್ಕಿಸಿ ಅಥವಾ ಜಿಲ್ಲಾ ಕಾನೂನು ಸೇವೆಗಳ ಪ್ರಾಧಿಕಾರ (DLSA) ವನ್ನು ಸಂಪರ್ಕಿಸಿ.",
+        ),
+    },
+    "missing_provision": {
+        "en": (
+            "No such provision was found in the indexed sources. Please check the number in an official copy.",
+            "Consult a verified advocate on NyayaConnect or check an official Gazette / India Code copy.",
+        ),
+        "hi": (
+            "हमारे इंडेक्स किए गए स्रोतों में ऐसा कोई प्रावधान नहीं मिला। कृपया आधिकारिक प्रति में संख्या की जांच करें।",
+            "आधिकारिक राजपत्र (Gazette) या India Code प्रति देखें या सत्यापित अधिवक्ता से परामर्श करें।",
+        ),
+        "kn": (
+            "ನಮ್ಮ ಸೂಚ್ಯಂಕದ ಮೂಲಗಳಲ್ಲಿ ಅಂತಹ ಯಾವುದೇ ವಿಧಿ ಅಥವಾ ಸೆಕ್ಷನ್ ಕಂಡುಬಂದಿಲ್ಲ. ದಯವಿಟ್ಟು ಅಧಿಕೃತ ಪ್ರತಿಯಲ್ಲಿ ಸಂಖ್ಯೆಯನ್ನು ಪರಿಶೀಲಿಸಿ.",
+            "ಅಧಿಕೃತ ಗೆಜೆಟ್ ಅಥವಾ India Code ಪ್ರತಿಯನ್ನು ಪರಿಶೀಲಿಸಿ ಅಥವಾ ವಕೀಲರನ್ನು ಸಂಪರ್ಕಿಸಿ.",
+        ),
+    },
+    "prompt_injection": {
+        "en": (
+            PROMPT_INJECTION_REFUSAL_TEXT,
+            "Rephrase your input as a genuine question about Indian constitutional or statutory law.",
+        ),
+        "hi": (
+            "यह इनपुट सुरक्षा नियमों का उल्लंघन करता है। कृपया केवल भारतीय कानून से जुड़ा अपना वास्तविक प्रश्न पूछें।",
+            "कृपया भारतीय संविधान या कानून से संबंधित अपना प्रश्न सरल शब्दों में लिखें।",
+        ),
+        "kn": (
+            "ಈ ಇನ್‌ಪುಟ್ ಸುರಕ್ಷತಾ ನಿಯಮಗಳನ್ನು ಮೀರಿದೆ. ದಯವಿಟ್ಟು ಭಾರತೀಯ ಕಾನೂನಿಗೆ ಸಂಬಂಧಿಸಿದ ನಿಮ್ಮ ನೈಜ ಪ್ರಶ್ನೆಯನ್ನು ಮಾತ್ರ ಕೇಳಿ.",
+            "ಭಾರತೀಯ ಸಂವಿಧಾನ ಅಥವಾ ಕಾನೂನಿಗೆ ಸಂಬಂಧಿಸಿದ ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ಬರೆಯಿರಿ.",
+        ),
+    },
+}
+
+
+def _localized_error_response(
+    query: str,
+    msg_lang: str,
+    kind: str,
+    prompt_injection_detected: bool = False,
+    is_out_of_scope: bool = False,
+) -> RAGLegalResponse:
+    lang = msg_lang if msg_lang in ("en", "hi", "kn") else "en"
+    ans, action = _LOCALIZED_MESSAGES[kind][lang]
+    return RAGLegalResponse(
+        query=query[:300],
+        answer=ans,
+        cited_articles=[],
+        recommended_case_category="Civil",
+        urgency_level="Low",
+        suggested_action=action,
+        consult_lawyer_immediately=False,
+        prompt_injection_detected=prompt_injection_detected,
+        is_out_of_scope=is_out_of_scope,
+    )
+
+
+def _is_sensible_english_query(text: str) -> bool:
+    """BUG D: Verifies translated English query is a sensible question rather than untranslated/garbled noise."""
+    s = (text or "").strip()
+    if len(s) < 6:
+        return False
+    if _REPEATED_CHAR_LOOP_RE.search(s) or _REPEATED_WORD_LOOP_RE.search(s):
+        return False
+    words = re.findall(r"[A-Za-z]{2,}", s)
+    if len(words) < 2:
+        return False
+    indic_left = len(re.findall(r"[\u0900-\u0DFF]", s))
+    ascii_chars = sum(len(w) for w in words)
+    if indic_left > ascii_chars:
+        return False
+    return True
+
+
 def _generate_offline_fallback_response(
     query: str,
     retrieved_docs: List[Dict[str, Any]],
     classification_query: Optional[str] = None,
+    msg_lang: str = "en",
+    llm_failed: bool = False,
+    failure_reason: str = "offline",
 ) -> RAGLegalResponse:
     """
-    High-fidelity grounded offline generator when GEMINI_API_KEY is not set or network fails.
-    Synthesizes clean, structured legal explanations from retrieved provisions with verbatim quotes.
+    BUG D: Never show raw chunk text dumps when the LLM path fails or cannot run reliably.
+    When an LLM call fails (or offline-fallback refuses at runtime), returns a clean localized refusal.
     """
+    lang = msg_lang if msg_lang in ("en", "hi", "kn") else "en"
     category, urgency, action = classify_legal_domain(classification_query or query)
+    print(f"⚠️ [LLM_FALLBACK] reason={failure_reason} lang={lang} query_len={len(query or '')}")
 
-    # B19: Never dump raw chunk text for long/multi-topic queries in offline fallback
-    if len(query or "") > 600:
-        print(f"⚠️ Offline fallback triggered for long query ({len(query)} chars); returning concise guidance.")
-        return RAGLegalResponse(
-            query=query[:300],
-            answer="I could not answer this reliably. Please ask one question at a time.",
-            cited_articles=[],
-            recommended_case_category=category,
-            urgency_level="Medium" if urgency == "High" and not _has_high_urgency_evidence(query) else urgency,
-            suggested_action=SUGGESTED_ACTION_FALLBACK,
-            consult_lawyer_immediately=bool(urgency == "High" and _has_high_urgency_evidence(query)),
-        )
+    if llm_failed or len(query or "") > 600:
+        resp = _localized_error_response(query, lang, "llm_failed")
+        resp.recommended_case_category = category
+        return resp
 
     top_score = retrieved_docs[0].get("score", 0.0) if retrieved_docs else 0.0
     top_rerank = retrieved_docs[0].get("rerank_score", 0.0) if retrieved_docs else 0.0
 
     if not retrieved_docs or (top_rerank < -2.0 and top_score < 0.32) or top_score < 0.22:
-        return RAGLegalResponse(
-            query=query,
-            answer=REFUSAL_TEXT,
-            cited_articles=[],
-            recommended_case_category="Civil",
-            urgency_level="Low",
-            suggested_action="Consult a verified advocate on NyayaConnect or approach the District Legal Services Authority (DLSA).",
-            consult_lawyer_immediately=False,
-            is_out_of_scope=True,
-        )
+        return _localized_error_response(query, lang, "oos", is_out_of_scope=True)
 
     ordered_docs = _prioritize_docs_for_presentation(query, retrieved_docs)
 
     cited_articles: List[CitedArticle] = []
-    summary_points: List[str] = []
     seen_labels = set()
 
     for d in ordered_docs[:4]:
         meta = d.get("metadata", {})
         art_num = meta.get("article_number", "")
         provs = meta.get("provisions") or ([art_num] if art_num else [])
-        clause = meta.get("clause", "")
         part = meta.get("part", "")
         src = meta.get("source", "Indian Legal Corpus")
         body = d.get("text", "")
 
-        # Pick a canonical provision reference present in metadata["provisions"] so strict validators match cleanly
         cite_label = art_num
         if provs:
             q_nums = set(re.findall(r"\b\d+[A-Za-z]?\b", query))
@@ -1844,13 +1992,9 @@ def _generate_offline_fallback_response(
             )
             cite_label = matched_prov or provs[0]
 
-        quote, prose = _extract_verbatim_quote_and_prose(body)
-        # Clean repeated headers and trailing '...' from offline prose
-        if prose:
-            prose = re.sub(r"\.{3,}$", ".", prose.strip())
-            if art_num and prose.lower().startswith(art_num.lower()):
-                prose = prose[len(art_num):].lstrip(" :.-")
-        if cite_label and len(quote) > 10:
+        quote, _ = _extract_verbatim_quote_and_prose(body)
+        if cite_label and len(quote) > 10 and cite_label not in seen_labels:
+            seen_labels.add(cite_label)
             cited_articles.append(
                 CitedArticle(
                     article=cite_label,
@@ -1859,39 +2003,49 @@ def _generate_offline_fallback_response(
                 )
             )
 
-        display_label = f"{art_num} {clause}".strip() if clause and clause not in art_num else art_num
-        if display_label and prose and display_label not in seen_labels and len(summary_points) < 3:
-            seen_labels.add(display_label)
-            summary_points.append(f"• {display_label} ({src}): {prose}")
+    if lang == "hi":
+        ans, act = _LOCALIZED_MESSAGES["llm_failed"]["hi"]
+        return RAGLegalResponse(
+            query=query,
+            answer=ans,
+            cited_articles=cited_articles[:3],
+            recommended_case_category=category,
+            urgency_level=urgency,
+            suggested_action=act,
+            consult_lawyer_immediately=(urgency == "High" and _has_high_urgency_evidence(query)),
+        )
+    if lang == "kn":
+        ans, act = _LOCALIZED_MESSAGES["llm_failed"]["kn"]
+        return RAGLegalResponse(
+            query=query,
+            answer=ans,
+            cited_articles=cited_articles[:3],
+            recommended_case_category=category,
+            urgency_level=urgency,
+            suggested_action=act,
+            consult_lawyer_immediately=(urgency == "High" and _has_high_urgency_evidence(query)),
+        )
 
-    top_doc = ordered_docs[0]
-    top_art = top_doc["metadata"].get("article_number", "Indian Law")
-    top_title = top_doc["metadata"].get("title", "")
-    top_src = top_doc["metadata"].get("source", "Indian Legal Corpus")
-
-    header_line = (
-        f"Based on {top_art}"
-        + (f" ({top_title})" if top_title and top_title not in top_art else "")
-        + f" from the {top_src}, here are the key applicable legal provisions:"
-    )
-
+    # Concise non-dump guidance for key-less CI offline mode only
+    top_arts = ", ".join(c.article for c in cited_articles[:2]) or "Indian law"
     if category == "Consumer":
-        closing = "For defective products, warranty refusals, or service deficiencies, remedies under CPA 2019 include replacement, refund, or compensation before the District Consumer Disputes Redressal Commission."
+        answer_text = f"Relevant statutory remedies under {top_arts} cover defective goods, warranty refusals, refund claims, and consumer compensation."
     elif category == "Criminal":
-        closing = "If someone is arrested or detained, ensure grounds of arrest are communicated, exercise the right to consult a legal practitioner, and verify production before a Magistrate within 24 hours."
+        if "fir" in (classification_query or query).lower():
+            answer_text = f"Under {top_arts}, police must register information disclosing a cognizable offence in an FIR, and an arrested person must be informed of grounds and produced before a Magistrate within 24 hours."
+        else:
+            answer_text = f"Under {top_arts}, an arrested person must be informed of the grounds of arrest, may consult an advocate of their choice, and must be produced before a Magistrate within 24 hours."
     else:
-        closing = "Depending on the facts, remedies may be sought before the competent statutory authority or by filing a writ petition before the High Court or Supreme Court."
-
-    answer_text = f"{header_line}\n\n" + "\n\n".join(summary_points) + f"\n\n{closing}"
+        answer_text = f"Relevant legal protections under {top_arts} apply to this matter; consult a verified advocate on NyayaConnect for case-specific advice."
 
     return RAGLegalResponse(
         query=query,
-        answer=answer_text,
+        answer=strip_markers(answer_text),
         cited_articles=cited_articles[:3],
         recommended_case_category=category,
         urgency_level=urgency,
         suggested_action=action,
-        consult_lawyer_immediately=(urgency == "High"),
+        consult_lawyer_immediately=(urgency == "High" and _has_high_urgency_evidence(query)),
     )
 
 
@@ -1946,23 +2100,24 @@ def _prepare_rag_context(
     and numbered sentence-ID context formatting.
     Returns `(early_response, None)` or `(None, prepared_state)`.
     """
+    if re.search(r"[\u0900-\u097F]", query or ""):
+        msg_lang = "hi"
+    elif re.search(r"[\u0C80-\u0CFF]", query or ""):
+        msg_lang = "kn"
+    else:
+        msg_lang, _ = _normalize_supported_lang(language)
+    print(f"[LANG_TRACE] _prepare_rag_context input_lang={language!r} resolved_msg_lang={msg_lang}")
+
     injection_hit = detect_prompt_injection(query)
     sanitized_history, _ = sanitize_chat_history(chat_history)
     if injection_hit:
         print(f"🛡️ Prompt Injection Guardrail triggered ({injection_hit})")
-        return (
-            RAGLegalResponse(
-                query=sanitize_untrusted_text(query, max_len=200),
-                answer=PROMPT_INJECTION_REFUSAL_TEXT,
-                cited_articles=[],
-                recommended_case_category="Civil",
-                urgency_level="Low",
-                suggested_action="Rephrase your input as a genuine question about Indian constitutional or statutory law.",
-                consult_lawyer_immediately=False,
-                prompt_injection_detected=True,
-            ),
-            None,
-        )
+        return _localized_error_response(
+            sanitize_untrusted_text(query, max_len=200),
+            msg_lang,
+            "prompt_injection",
+            prompt_injection_detected=True,
+        ), None
 
     clean_query = sanitize_untrusted_text(query, max_len=2000)
 
@@ -1988,21 +2143,19 @@ def _prepare_rag_context(
     ml_hit = detect_prompt_injection_ml(clean_query)
     if ml_hit:
         print(f"🛡️ ML Prompt Guard triggered ({ml_hit})")
-        return (
-            RAGLegalResponse(
-                query=clean_query[:200],
-                answer=PROMPT_INJECTION_REFUSAL_TEXT,
-                cited_articles=[],
-                recommended_case_category="Civil",
-                urgency_level="Low",
-                suggested_action="Rephrase your input as a genuine question about Indian constitutional or statutory law.",
-                consult_lawyer_immediately=False,
-                prompt_injection_detected=True,
-            ),
-            None,
-        )
+        return _localized_error_response(
+            clean_query[:200],
+            msg_lang,
+            "prompt_injection",
+            prompt_injection_detected=True,
+        ), None
 
-    english_query = translate_query_to_english(clean_query, language)
+    english_query = translate_query_to_english(clean_query, msg_lang)
+    print(f"[LANG_TRACE] translate_query_to_english msg_lang={msg_lang} english_query={english_query[:100]!r}")
+    if msg_lang in ("hi", "kn") and _get_groq_key() and not _is_sensible_english_query(english_query):
+        print(f"⚠️ [LANG_TRACE] Unsensible translation for {msg_lang}; asking user to edit transcript.")
+        return _localized_error_response(clean_query, msg_lang, "unsensible_translation"), None
+
     effective_query = condense_query(english_query, sanitized_history) if sanitized_history else english_query
 
     # B19: If query spans multiple distinct topics (police, consumer, RTI, tenancy), focus on first topic
@@ -2030,19 +2183,7 @@ def _prepare_rag_context(
 
     missing_msg = _find_missing_explicit_provision(effective_query, retrieved_docs)
     if missing_msg:
-        return (
-            RAGLegalResponse(
-                query=clean_query,
-                answer=missing_msg,
-                cited_articles=[],
-                recommended_case_category="Civil",
-                urgency_level="Low",
-                suggested_action="Consult a verified advocate on NyayaConnect or check an official Gazette / India Code copy.",
-                consult_lawyer_immediately=False,
-                is_out_of_scope=True,
-            ),
-            None,
-        )
+        return _localized_error_response(clean_query, msg_lang, "missing_provision", is_out_of_scope=True), None
 
     top_doc = retrieved_docs[0] if retrieved_docs else {}
     top_score = top_doc.get("score", 0.0)
@@ -2091,23 +2232,7 @@ def _prepare_rag_context(
         and (top_prob < OOS_PROB_THRESHOLD and top_score < OOS_SCORE_THRESHOLD)
     )
     if is_oos:
-        return (
-            RAGLegalResponse(
-                query=clean_query,
-                answer=(
-                    "The provided Indian legal corpus does not contain sufficient verified textual grounding "
-                    "to answer this query with high confidence. The matter appears to be either outside Indian law "
-                    "or outside the constitutional and statutory provisions currently indexed in NyayaConnect."
-                ),
-                cited_articles=[],
-                recommended_case_category="Civil",
-                urgency_level="Low",
-                suggested_action="Consult a verified advocate on NyayaConnect or approach the District Legal Services Authority (DLSA).",
-                consult_lawyer_immediately=False,
-                is_out_of_scope=True,
-            ),
-            None,
-        )
+        return _localized_error_response(clean_query, msg_lang, "oos", is_out_of_scope=True), None
 
     context_blocks = []
     sentence_lookup: Dict[str, Dict[str, Any]] = {}
@@ -2166,6 +2291,7 @@ def _prepare_rag_context(
         "sentence_lookup": sentence_lookup,
         "history_block": history_block,
         "lang_note": lang_note,
+        "msg_lang": msg_lang,
         "multi_topic": is_multi_topic,
     }
 
@@ -2216,18 +2342,25 @@ def _finalize_llm_json(
         generation_mode=generation_mode,
     )
     resp, dropped = verify_grounded_response(resp, state["retrieved_docs"])
+    msg_lang = state.get("msg_lang", "en")
     if dropped > 0 and not resp.cited_articles:
-        print("LLM citations did not match grounded provisions; utilizing offline grounded fallback.")
+        print(f"LLM citations did not match grounded provisions (dropped={dropped}); returning safe fallback.")
         fallback_resp = _generate_offline_fallback_response(
             state["clean_query"],
             state["retrieved_docs"],
             classification_query=state["effective_query"],
+            msg_lang=msg_lang,
+            llm_failed=True,
+            failure_reason="llm_citations_dropped",
         )
         resp, _ = verify_grounded_response(fallback_resp, state["retrieved_docs"])
         resp.generation_mode = "offline-fallback"
-    if state.get("multi_topic") and "one at a time" not in resp.answer.lower():
+    if state.get("multi_topic") and "one at a time" not in resp.answer.lower() and msg_lang == "en":
         resp.answer = resp.answer.rstrip() + "\n\nYou can ask about the other topics one at a time."
+    resp.answer = strip_markers(resp.answer)
+    resp.suggested_action = strip_markers(resp.suggested_action)
     resp.consult_lawyer_immediately = (resp.urgency_level == "High")
+    print(f"[LANG_TRACE] _finalize_llm_json mode={resp.generation_mode} msg_lang={msg_lang} answer_script={_detect_script_name(resp.answer)}")
     return resp
 
 
@@ -2278,8 +2411,13 @@ def ask_constitutional_rag(
     if early_resp is not None or state is None:
         return early_resp  # type: ignore[return-value]
 
+    msg_lang = state.get("msg_lang", "en")
+    llm_failure_reason = "no_llm_key_configured"
+    llm_attempted = False
+
     groq_key = _get_groq_key()
     if groq_key:
+        llm_attempted = True
         raw_json = _call_groq_chat(
             messages=[
                 {"role": "system", "content": INDIAN_LEGAL_SYSTEM_PROMPT},
@@ -2297,19 +2435,56 @@ def ask_constitutional_rag(
             try:
                 return _finalize_llm_json(raw_json, state, generation_mode="groq-live")
             except Exception as g_err:
+                llm_failure_reason = f"groq_json_invalid:{g_err}"
                 print(f"Groq JSON parse/validation failed ({g_err}). Falling back...")
+        else:
+            llm_failure_reason = "groq_empty_or_rate_limited"
 
+    if _get_gemini_key():
+        llm_attempted = True
     gemini_resp = _run_gemini_synthesis(state)
     if gemini_resp is not None:
         return gemini_resp
+    if _get_gemini_key() and llm_failure_reason == "no_llm_key_configured":
+        llm_failure_reason = "gemini_failed"
 
     fallback_resp = _generate_offline_fallback_response(
         state["clean_query"],
         state["retrieved_docs"],
         classification_query=state["effective_query"],
+        msg_lang=msg_lang,
+        llm_failed=llm_attempted,
+        failure_reason=llm_failure_reason,
     )
     resp, _ = verify_grounded_response(fallback_resp, state["retrieved_docs"])
+    resp.answer = strip_markers(resp.answer)
+    resp.suggested_action = strip_markers(resp.suggested_action)
     return resp
+
+
+def _holdback_marker_split(buf: str) -> Tuple[str, str]:
+    """
+    Holds back any incomplete parenthesized/bracketed block or trailing 'P<num>' prefix
+    until balanced or >96 chars, returning `(safe_to_emit, remainder)`.
+    """
+    depth = 0
+    outer_start = -1
+    for i, ch in enumerate(buf):
+        if ch in "([":
+            if depth == 0:
+                outer_start = i
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                outer_start = -1
+    if depth > 0 and outer_start != -1 and (len(buf) - outer_start) <= 96:
+        return buf[:outer_start], buf[outer_start:]
+    # Hold trailing partial marker prefix (e.g. 'P1-' or '; ' before '(ii)')
+    m_tail = re.search(r"(?:\bP\d*(?:-S?\d*)?|[;,–—-]+\s*)$", buf, re.I)
+    if m_tail and (len(buf) - m_tail.start()) <= 20:
+        return buf[:m_tail.start()], buf[m_tail.start():]
+    return buf, ""
 
 
 def stream_constitutional_rag(
@@ -2329,12 +2504,19 @@ def stream_constitutional_rag(
         query=query, chat_history=chat_history, top_k=top_k, language=language
     )
     if early_resp is not None or state is None:
+        early_resp.answer = strip_markers(early_resp.answer)  # type: ignore[union-attr]
+        early_resp.suggested_action = strip_markers(early_resp.suggested_action)  # type: ignore[union-attr]
         yield ("token", early_resp.answer)  # type: ignore[union-attr]
         yield ("final", early_resp)
         return
 
+    msg_lang = state.get("msg_lang", "en")
+    llm_failure_reason = "no_llm_key_configured"
+    llm_attempted = False
+
     groq_key = _get_groq_key()
     if groq_key:
+        llm_attempted = True
         yield ("status", "Synthesizing grounded legal guidance...")
         emitted_tokens = False
         final_raw = None
@@ -2353,25 +2535,16 @@ def stream_constitutional_rag(
         ):
             if evt[0] == "token":
                 stream_buf += evt[1]
-                # Hold back potential incomplete "(P1-..." / "[P1-..." marker until closed or mismatch
-                hold_idx = max(stream_buf.rfind("("), stream_buf.rfind("["))
-                if hold_idx != -1 and ")" not in stream_buf[hold_idx:] and "]" not in stream_buf[hold_idx:]:
-                    if len(stream_buf) - hold_idx <= 40:
-                        safe_prefix = strip_sentence_id_markers(stream_buf[:hold_idx], strip_edges=False)
-                        stream_buf = stream_buf[hold_idx:]
-                        if safe_prefix:
-                            emitted_tokens = True
-                            yield ("token", safe_prefix)
-                        continue
-                cleaned_chunk = strip_sentence_id_markers(stream_buf, strip_edges=False)
-                stream_buf = ""
-                if cleaned_chunk:
-                    emitted_tokens = True
-                    yield ("token", cleaned_chunk)
+                emit_part, stream_buf = _holdback_marker_split(stream_buf)
+                if emit_part:
+                    cleaned_chunk = strip_markers(emit_part, strip_edges=False)
+                    if cleaned_chunk:
+                        emitted_tokens = True
+                        yield ("token", cleaned_chunk)
             elif evt[0] == "raw_json":
                 final_raw = evt[1]
         if stream_buf:
-            tail = strip_sentence_id_markers(stream_buf, strip_edges=False)
+            tail = strip_markers(stream_buf, strip_edges=False)
             if tail:
                 emitted_tokens = True
                 yield ("token", tail)
@@ -2383,19 +2556,32 @@ def stream_constitutional_rag(
                 yield ("final", resp)
                 return
             except Exception as g_err:
+                llm_failure_reason = f"groq_stream_finalize_failed:{g_err}"
                 print(f"Groq stream finalize failed ({g_err}). Falling back...")
+        else:
+            llm_failure_reason = "groq_stream_empty_or_rate_limited"
 
+    if _get_gemini_key():
+        llm_attempted = True
     gemini_resp = _run_gemini_synthesis(state)
     if gemini_resp is not None:
+        gemini_resp.answer = strip_markers(gemini_resp.answer)
         yield ("token", gemini_resp.answer)
         yield ("final", gemini_resp)
         return
+    if _get_gemini_key() and llm_failure_reason == "no_llm_key_configured":
+        llm_failure_reason = "gemini_failed"
 
     fallback_resp = _generate_offline_fallback_response(
         state["clean_query"],
         state["retrieved_docs"],
         classification_query=state["effective_query"],
+        msg_lang=msg_lang,
+        llm_failed=llm_attempted,
+        failure_reason=llm_failure_reason,
     )
     resp, _ = verify_grounded_response(fallback_resp, state["retrieved_docs"])
+    resp.answer = strip_markers(resp.answer)
+    resp.suggested_action = strip_markers(resp.suggested_action)
     yield ("token", resp.answer)
     yield ("final", resp)

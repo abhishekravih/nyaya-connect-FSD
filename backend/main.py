@@ -140,15 +140,21 @@ def resolve_compat_language(lang_str: str) -> str:
 async def legal_question_compatibility(payload: LegalQuestionBridgeRequest):
     try:
         from routers.orchestrator import orchestrate_legal_assist, LegalAssistRequest
+        from routers.voice_bridge import strip_markers
     except ImportError:
         from backend.routers.orchestrator import orchestrate_legal_assist, LegalAssistRequest
+        from backend.routers.voice_bridge import strip_markers
 
     lang_code = resolve_compat_language(payload.lang)
+    print(f"[LANG_TRACE] backend_compat query_lang={lang_code}")
     res = await orchestrate_legal_assist(LegalAssistRequest(
         query=payload.query,
         source_language=lang_code,
         chat_history=payload.chat_history or [],
     ))
+    clean_explanation = strip_markers(res.explanation or "")
+    clean_suggested = strip_markers(res.suggested_action or "") if res.suggested_action else res.suggested_action
+    clean_disclaimer = strip_markers(res.disclaimer or "") if res.disclaimer else res.disclaimer
     cited_serialized = [
         {
             "article_number": a.article_number,
@@ -161,15 +167,15 @@ async def legal_question_compatibility(payload: LegalQuestionBridgeRequest):
         for a in res.constitutional_articles
     ]
     return {
-        "answer_text": res.explanation,
-        "answer": res.explanation,
+        "answer_text": clean_explanation,
+        "answer": clean_explanation,
         "cited_articles": cited_serialized,
         "recommended_category": res.category,
         "recommended_case_category": res.category,
         "urgency_level": res.urgency_level,
         "consult_lawyer_immediately": res.consult_lawyer_immediately,
-        "suggested_action": res.suggested_action,
-        "disclaimer": res.disclaimer,
+        "suggested_action": clean_suggested,
+        "disclaimer": clean_disclaimer,
         "prompt_injection_detected": res.prompt_injection_detected,
         "is_out_of_scope": res.is_out_of_scope,
         "recommended_lawyers": [l.model_dump() for l in res.recommended_lawyers],
@@ -190,6 +196,7 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
             _rag_internal_headers,
             stage_3_translate_to_english,
             stage_4_translate_to_vernacular,
+            strip_markers,
         )
         from routers.orchestrator import _extract_articles_from_rag, resolve_case_category
         from database import get_lawyers_by_category_db
@@ -199,12 +206,14 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
             _rag_internal_headers,
             stage_3_translate_to_english,
             stage_4_translate_to_vernacular,
+            strip_markers,
         )
         from backend.routers.orchestrator import _extract_articles_from_rag, resolve_case_category
         from backend.database import get_lawyers_by_category_db
 
     lang_code = resolve_compat_language(payload.lang)
     short_lang = lang_code.split("-")[0] if lang_code else "en"
+    logger.info("[LANG_TRACE] backend/stream payload.lang=%r -> lang_code=%s short_lang=%s", payload.lang, lang_code, short_lang)
 
     async def _sse_proxy():
         query_for_rag = payload.query
@@ -248,18 +257,35 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
                                         ev_name = ln[6:].strip()
                                     elif ln.startswith("data:"):
                                         data_lines.append(ln[5:].strip())
+                                if ev_name == "token" and data_lines:
+                                    try:
+                                        tok_obj = json.loads("\n".join(data_lines))
+                                        if isinstance(tok_obj, dict) and "delta" in tok_obj:
+                                            tok_obj["delta"] = strip_markers(
+                                                tok_obj.get("delta") or "",
+                                                strip_edges=False,
+                                            )
+                                            yield f"event: token\ndata: {json.dumps(tok_obj, ensure_ascii=False)}\n\n"
+                                            continue
+                                    except Exception:
+                                        pass
                                 if ev_name != "done" or not data_lines:
                                     yield frame + "\n\n"
                                     continue
 
                                 raw_done = json.loads("\n".join(data_lines))
                                 category = resolve_case_category(raw_done.get("recommended_case_category") or "Civil")
-                                answer_txt = raw_done.get("answer") or raw_done.get("explanation") or ""
+                                answer_txt = strip_markers(raw_done.get("answer") or raw_done.get("explanation") or "")
+                                action_txt = strip_markers(raw_done.get("suggested_action") or "")
                                 if not lang_code.startswith("en") and answer_txt:
-                                    try:
-                                        answer_txt, _ = await stage_4_translate_to_vernacular(answer_txt, lang_code)
-                                    except Exception:
-                                        pass
+                                    # Only run gateway reverse translation if answer is still Latin/English
+                                    has_indic = any("\u0900" <= ch <= "\u0d7f" for ch in answer_txt)
+                                    if not has_indic:
+                                        try:
+                                            answer_txt, _ = await stage_4_translate_to_vernacular(answer_txt, lang_code)
+                                            answer_txt = strip_markers(answer_txt)
+                                        except Exception:
+                                            pass
                                 try:
                                     lawyers = await get_lawyers_by_category_db(category)
                                 except Exception:
@@ -273,7 +299,7 @@ async def legal_question_stream_proxy(payload: LegalQuestionBridgeRequest):
                                     "recommended_case_category": category,
                                     "urgency_level": raw_done.get("urgency_level") or "Low",
                                     "consult_lawyer_immediately": bool(raw_done.get("consult_lawyer_immediately")),
-                                    "suggested_action": raw_done.get("suggested_action") or "",
+                                    "suggested_action": action_txt,
                                     "disclaimer": raw_done.get("disclaimer") or "",
                                     "prompt_injection_detected": bool(raw_done.get("prompt_injection_detected")),
                                     "is_out_of_scope": bool(raw_done.get("is_out_of_scope")),

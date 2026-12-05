@@ -362,26 +362,37 @@ def restore_all_citations(translated_text: str, token_map: Dict[str, str], origi
 
     return restored, all_preserved
 
-def _strip_sentence_id_markers(text: str) -> str:
-    """B28: Strips P1-S2, dash-prefixed markers, and translated ranges like 'P2-S1 से P2-S5'."""
+def strip_markers(text: str, strip_edges: bool = True) -> str:
+    """BUG A: Single canonical marker stripper for backend before & after translation."""
     if not text:
         return text
     cleaned = re.sub(
-        r"\s*[\(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\s*[\)\]]",
-        "",
+        r"([\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])\s*[;–—-]+\s*(?=[\(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))",
+        r"\1 ",
         text,
         flags=re.I,
     )
     cleaned = re.sub(
-        r"(?:[,;\s]*[–—-]\s*)?\bP\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\b",
+        r"\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]]"
+        r"(?:\s*(?:,|;|[-–—]|\.{2,3}|\S{1,16})\s*[\(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^\)\]]*[\)\]])*",
         "",
         cleaned,
         flags=re.I,
     )
-    cleaned = re.sub(r"\s*[–—-]\s*(?=[)\]])", "", cleaned)
+    cleaned = re.sub(
+        r"(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\bP\d+-S\d+\b", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"(?:^|(?<=\s))[;,–—-]+\s*(?=[\(\[])", "", cleaned)
+    cleaned = re.sub(r"^\s*[;,–—-]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s*[,;–—-]+\s*(?=[)\]])", "", cleaned)
     cleaned = re.sub(r"\(\s*\)|\[\s*\]", "", cleaned)
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
-    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip() if strip_edges else cleaned
 
 
 async def stage_4_translate_to_vernacular(
@@ -392,7 +403,7 @@ async def stage_4_translate_to_vernacular(
     Translates English legal advice into target native language while strictly
     preserving every Constitutional Article / Statutory citation.
     """
-    english_explanation = _strip_sentence_id_markers(english_explanation)
+    english_explanation = strip_markers(english_explanation)
     # 1. Protect all citations in the source text
     tokenized_text, token_map, original_citations = tokenize_all_citations(english_explanation)
 
@@ -460,7 +471,7 @@ async def stage_4_translate_to_vernacular(
 
     # Restore every citation into the translated text and strip any translated markers
     final_text, _ = restore_all_citations(raw_translated, token_map, original_citations)
-    return _strip_sentence_id_markers(final_text), original_citations
+    return strip_markers(final_text), original_citations
 
 # -----------------------------------------------------------------------------
 # RAG Service Bridge

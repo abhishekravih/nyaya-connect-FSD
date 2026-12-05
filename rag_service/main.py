@@ -396,7 +396,7 @@ def _build_cache_context(request: AskRequest) -> Tuple[str, List[Dict[str, Any]]
     )
     hist_repr = json.dumps(bounded_history, sort_keys=True) if bounded_history else ""
     hist_hash = hashlib.sha256(hist_repr.encode("utf-8")).hexdigest()[:16]
-    VERIFIER_VERSION = "v8"
+    VERIFIER_VERSION = "v9"
     cache_key = (
         f"v6_{CORPUS_VERSION}_{PROMPT_VERSION}_{VERIFIER_VERSION}_{active_mode}_"
         f"{request.language}_{clean_query.lower()}_{request.top_k}_{hist_hash}"
@@ -407,12 +407,14 @@ def _build_cache_context(request: AskRequest) -> Tuple[str, List[Dict[str, Any]]
 def _format_comprehensive_payload(
     response: RAGLegalResponse, clean_query: str, elapsed: float
 ) -> Dict[str, Any]:
+    from rag_chain import strip_markers
+
     rich_cited: List[RichCitedArticle] = []
     simple_articles: List[ArticleCitation] = []
     for c in response.cited_articles:
         art_str = (getattr(c, "article", None) or str(c)) if c else "Legal Provision"
         part_str = getattr(c, "part", None) or "Legal Provision"
-        quote_str = getattr(c, "exact_quote", None) or ""
+        quote_str = strip_markers(getattr(c, "exact_quote", None) or "")
         rich_cited.append(RichCitedArticle(article=art_str, part=part_str, exact_quote=quote_str))
         simple_articles.append(
             ArticleCitation(
@@ -421,15 +423,17 @@ def _format_comprehensive_payload(
                 relevance_summary=quote_str or f"Grounded provision under {art_str}",
             )
         )
+    clean_answer = strip_markers(response.answer)
+    clean_action = strip_markers(response.suggested_action)
     return {
         "query": response.query or clean_query,
-        "answer": response.answer,
-        "explanation": response.answer,
+        "answer": clean_answer,
+        "explanation": clean_answer,
         "cited_articles": [r.model_dump() for r in rich_cited],
         "articles": [s.model_dump() for s in simple_articles],
         "recommended_case_category": response.recommended_case_category,
         "urgency_level": response.urgency_level,
-        "suggested_action": response.suggested_action,
+        "suggested_action": clean_action,
         "consult_lawyer_immediately": response.consult_lawyer_immediately,
         "prompt_injection_detected": response.prompt_injection_detected,
         "is_out_of_scope": response.is_out_of_scope,
@@ -437,6 +441,19 @@ def _format_comprehensive_payload(
         "disclaimer": response.disclaimer,
         "execution_time_seconds": elapsed,
     }
+
+
+def _strip_cached_payload_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """BUG A: Final exit safety stripping on cached reads too."""
+    from rag_chain import strip_markers
+
+    out = dict(payload)
+    if out.get("answer"):
+        out["answer"] = strip_markers(out["answer"])
+        out["explanation"] = out["answer"]
+    if out.get("suggested_action"):
+        out["suggested_action"] = strip_markers(out["suggested_action"])
+    return out
 
 
 def _should_cache_response(response: RAGLegalResponse, active_mode: str) -> bool:
@@ -463,8 +480,8 @@ def ask_legal_question(request: AskRequest):
 
     cached = _CACHE.get(cache_key)
     if cached:
-        logger.info("RAG /ask served via path=cache_hit mode=%s", active_mode)
-        return ComprehensiveRAGResponse(**cached)
+        logger.info("[LANG_TRACE] /ask cache_hit language=%s", request.language)
+        return ComprehensiveRAGResponse(**_strip_cached_payload_markers(cached))
 
     try:
         start_time = time.time()
@@ -503,11 +520,12 @@ async def ask_legal_question_stream(request: AskRequest):
 
     cached = _CACHE.get(cache_key)
     if cached:
-        logger.info("RAG /ask/stream served via path=cache_hit mode=%s", active_mode)
+        logger.info("[LANG_TRACE] /ask/stream cache_hit language=%s", request.language)
+        safe_cached = _strip_cached_payload_markers(cached)
         async def _cached_stream():
             yield _format_sse_event("status", {"stage": "cache_hit", "message": "Retrieved verified answer"})
-            yield _format_sse_event("token", {"delta": cached.get("answer", "")})
-            yield _format_sse_event("done", cached)
+            yield _format_sse_event("token", {"delta": safe_cached.get("answer", "")})
+            yield _format_sse_event("done", safe_cached)
 
         return StreamingResponse(
             _cached_stream(),

@@ -336,7 +336,7 @@ export async function askLegalQuestionStream(
         const delta = evt.data?.delta || '';
         if (delta) {
           accumulated += delta;
-          onToken?.(delta, accumulated);
+          onToken?.(stripMarkers(delta, false), stripMarkers(accumulated, false));
         }
       } else if (evt.event === 'done') {
         finalNormalized = normalizeRagResponse(evt.data);
@@ -479,20 +479,32 @@ export async function updateMilestone(bookingId, milestoneIndex, status) {
  * @param {string} text
  * @returns {string}
  */
-export function stripSentenceIdMarkers(text) {
+export function stripMarkers(text, stripEdges = true) {
   if (!text || typeof text !== 'string') return text || '';
-  return text
+  const cleaned = text
     .replace(
-      /\s*[(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\s*[)\]]/gi,
+      /([(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^)\]]*[)\]])\s*[;–—-]+\s*(?=[(\[](?!\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+))/gi,
+      '$1 '
+    )
+    .replace(
+      /\s*[(\[]\s*(?:see\s+|ref\.?\s+)?P\d+-S\d+[^)\]]*[)\]]/gi,
       ''
     )
-    .replace(/(?:[,;\s]*[–—-]\s*)?\bP\d+-S\d+(?:\s*(?:,|[-–—]|\S{1,16})\s*P\d+-S\d+)*\b/gi, '')
-    .replace(/\s*[–—-]\s*(?=[)\]])/g, '')
+    .replace(
+      /(?:\s*[–—-]\s*|\s*[,;]\s*)?(?:see\s+|ref\.?\s+)?\bP\d+-S\d+(?:\s*(?:,|;|[-–—]|\S{1,16})\s*\bP\d+-S\d+)*\b/gi,
+      ''
+    )
+    .replace(/\bP\d+-S\d+\b/gi, '')
+    .replace(/(?:^|\s)[;,–—-]+\s*(?=[(\[])/g, ' ')
+    .replace(/^\s*[;,–—-]+\s*/g, '')
+    .replace(/\s*[,;–—-]+\s*(?=[)\]])/g, '')
     .replace(/\(\s*\)|\[\s*\]/g, '')
     .replace(/[ \t]+([.,;:!?])/g, '$1')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
+    .replace(/[ \t]{2,}/g, ' ');
+  return stripEdges ? cleaned.trim() : cleaned;
 }
+
+export const stripSentenceIdMarkers = stripMarkers;
 
 /**
  * Splits markdown **bold** spans into safe structured segments for React rendering (no dangerouslySetInnerHTML).

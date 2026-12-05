@@ -317,3 +317,18 @@ test('Voice hi/kn transcription returns transcript for review without auto-calli
     globalThis.fetch = originalFetch;
   }
 });
+
+test('BUG A & E: stripMarkers removes all leaked marker patterns across EN/HI/KN and preserves edge spacing when requested', () => {
+  const en = api.stripMarkers('Arrest safeguards apply (P1-S2) and (P1-S3), see (P4-S1, P4-S2) and (P4-S3).');
+  assert.doesNotMatch(en, /P\d+-S\d+/);
+  assert.ok(!en.includes('  '));
+  assert.ok(!/\(\s*\)/.test(en));
+
+  const kn = api.stripMarkers('ಬಂಧನದ ಹಕ್ಕುಗಳು (P1-S2) – (P2-S8) ಮತ್ತು (P2-S2); (ii) ಅನ್ವಯವಾಗುತ್ತವೆ.');
+  assert.doesNotMatch(kn, /P\d+-S\d+/);
+  assert.ok(kn.includes('(ii)'));
+  assert.ok(!kn.includes('; (ii)'));
+
+  const delta = api.stripMarkers('rights (P1-S2) ', false);
+  assert.equal(delta, 'rights ');
+});
