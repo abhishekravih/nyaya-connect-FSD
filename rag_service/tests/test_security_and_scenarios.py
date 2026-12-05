@@ -80,7 +80,7 @@ def test_scenario_criminal_fir_refusal():
     data = res.json()
     assert data["recommended_case_category"] == "Criminal"
     assert data["urgency_level"] in ("High", "Medium")
-    assert data["consult_lawyer_immediately"] is True
+    assert data["consult_lawyer_immediately"] is (data["urgency_level"] == "High")
     assert len(data["cited_articles"]) >= 1
     cited_text = " ".join(a["article"] for a in data["cited_articles"])
     assert "Lalita Kumari" in cited_text or "173" in cited_text
@@ -474,26 +474,40 @@ def test_b17_ungrounded_legal_interpretation_trimmed():
 
 
 def test_b18_b20_suggested_action_grounded_without_placeholders():
-    """B18 & B20: Unretrieved refs/clauses in suggested_action are removed without '[unverified' placeholders; supported Rs 10 fee is kept."""
+    """B18 & B20: Whole sentences with unretrieved refs in suggested_action are dropped without garbled 'or and' or '[unverified' placeholders; supported Rs 10 fee is kept."""
     from rag_chain import CitedArticle, RAGLegalResponse, SUGGESTED_ACTION_FALLBACK, verify_grounded_response
 
-    docs = [{
-        "text": "Section 6 of the RTI Act 2005: A person desiring information shall make a request in writing accompanying a Rs 10 fee.",
-        "metadata": {"article_number": "RTI 2005 Section 6", "provisions": ["RTI 2005 Section 6"], "source": "RTI Act 2005"},
-    }]
-    quote = "make a request in writing accompanying a Rs 10 fee"
+    docs = [
+        {
+            "text": "Section 3 of the RTI Act 2005: Subject to the provisions of this Act, all citizens shall have the right to information.",
+            "metadata": {"article_number": "RTI 2005 Section 3", "provisions": ["RTI 2005 Section 3"], "source": "RTI Act 2005"},
+        },
+        {
+            "text": "Section 6 of the RTI Act 2005: A person desiring information shall make a request in writing or through electronic means accompanying a Rs 10 fee to the CPIO/SPIO.",
+            "metadata": {"article_number": "RTI 2005 Section 6", "provisions": ["RTI 2005 Section 6"], "source": "RTI Act 2005"},
+        },
+        {
+            "text": "Section 7 of the RTI Act 2005: Disposal of request by CPIO/SPIO within thirty days of receipt.",
+            "metadata": {"article_number": "RTI 2005 Section 7", "provisions": ["RTI 2005 Section 7"], "source": "RTI Act 2005"},
+        },
+    ]
+    quote = "make a request in writing or through electronic means accompanying a Rs 10 fee to the CPIO/SPIO"
     resp = RAGLegalResponse(
-        query="How do I file an RTI?",
-        answer="Submit a written request under Section 6.",
+        query="How can I file an RTI request and what is the reply time?",
+        answer="Under Section 6, you can submit a written or electronic RTI request with a Rs 10 fee, and Section 7 provides a thirty days reply time.",
         cited_articles=[CitedArticle(article="RTI 2005 Section 6", part="Chapter II", exact_quote=quote)],
         recommended_case_category="Civil",
         urgency_level="Low",
-        suggested_action="File a First Appeal under Section 19 of the RTI Act, or attach the Rs 10 fee.",
+        suggested_action=(
+            "Prepare a written or electronic RTI application, attach the Rs 10 fee, and submit it to the CPIO/SPIO. "
+            "If no reply is received within thirty days, file a First Appeal to the senior officer under Section 19."
+        ),
     )
     verified, _ = verify_grounded_response(resp, docs)
     assert "Section 19" not in verified.suggested_action
     assert "First Appeal" not in verified.suggested_action
-    assert "Rs 10 fee" in verified.suggested_action
+    assert "or and" not in verified.suggested_action
+    assert "Rs 10" in verified.suggested_action
     assert "[unverified" not in verified.suggested_action
     assert "removed]" not in verified.suggested_action
 

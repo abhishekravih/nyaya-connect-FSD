@@ -1080,20 +1080,17 @@ def _clean_ungrounded_prose_claims(text: str, docs: List[Dict[str, Any]], is_sug
     removed_count = 0
 
     if is_suggested_action:
-        # Split suggested_action into clauses so supported clauses (e.g. 'attach the Rs 10 fee') survive
-        clauses = [c.strip() for c in re.split(r"(?:[.;]|\s*,\s*(?:or\s+)?|\s+or\s+)", text) if c.strip()]
-        kept_clauses: List[str] = []
-        for cl in clauses:
-            if _unit_is_ungrounded(cl):
+        # Split into whole sentences; drop any sentence containing an unretrieved Section/Article/case/authority/figure
+        kept_action_sents: List[str] = []
+        for sent in _split_prose_sentences(text):
+            _, ref_removed = verify_prose_citations(sent, docs)
+            if ref_removed > 0 or _unit_is_ungrounded(sent):
                 removed_count += 1
             else:
-                kept_clauses.append(cl)
-        if not kept_clauses:
+                kept_action_sents.append(sent)
+        if not kept_action_sents:
             return SUGGESTED_ACTION_FALLBACK, max(removed_count, 1)
-        joined = ", or ".join(kept_clauses)
-        if not joined.endswith("."):
-            joined += "."
-        return joined, removed_count
+        return " ".join(kept_action_sents), removed_count
 
     kept_sentences: List[str] = []
     for sent in _split_prose_sentences(text):
@@ -1138,19 +1135,11 @@ def verify_grounded_response(
     resp.unverified_prose_refs_removed = prose_removed + extra_removed
 
     if resp.suggested_action:
-        # Remove clauses containing unverified Section/Article refs without leaving placeholders
-        raw_clauses = [c.strip() for c in re.split(r"(?:[.;]|\s*,\s*(?:or\s+)?|\s+or\s+)", resp.suggested_action) if c.strip()]
-        kept_raw: List[str] = []
-        for cl in raw_clauses:
-            cl_checked, cl_removed = verify_prose_citations(cl, docs)
-            if cl_removed == 0 and cl_checked:
-                kept_raw.append(cl_checked)
-        candidate_action = ", or ".join(kept_raw) if kept_raw else ""
-        if candidate_action:
-            cleaned_action, _ = _clean_ungrounded_prose_claims(candidate_action, docs, is_suggested_action=True)
-            resp.suggested_action = cleaned_action
-        else:
-            resp.suggested_action = SUGGESTED_ACTION_FALLBACK
+        cleaned_action, action_removed = _clean_ungrounded_prose_claims(
+            resp.suggested_action, docs, is_suggested_action=True
+        )
+        resp.suggested_action = cleaned_action
+        resp.unverified_prose_refs_removed += action_removed
 
     if not resp.cited_articles:
         resp.dropped_citations_count = 0
