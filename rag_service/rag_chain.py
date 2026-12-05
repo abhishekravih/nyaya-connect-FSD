@@ -759,6 +759,50 @@ def _annotate_chunk_sentences(
     return "\n".join(lines_out), sentence_lookup
 
 
+def _extract_quote_for_provision(prov_label: str, doc: Dict[str, Any]) -> str:
+    """Extracts a verbatim quote belonging specifically to `prov_label` from `doc['text']`."""
+    body = (doc.get("text") or "").strip()
+    if not body:
+        return ""
+    num_m = re.search(r"\b(\d+[A-Za-z]?)\b", prov_label or "")
+    if num_m:
+        num = num_m.group(1)
+        for line in body.splitlines():
+            s = line.strip()
+            if re.match(rf"^(?:Section|Article)\s+{re.escape(num)}\b", s, re.I):
+                return s[:400]
+    quote, _ = _extract_verbatim_quote_and_prose(body)
+    return quote or body[:240]
+
+
+def _resolve_label_for_quote(
+    ref_article: str,
+    quote: str,
+    entry_provisions: List[str],
+    entry_body: str,
+) -> str:
+    """Ensures a citation's label matches the specific Section/Article of its quote inside multi-section chunks."""
+    if not entry_provisions or len(entry_provisions) <= 1 or not quote:
+        return ref_article
+    q_low = quote.strip().lower()
+    m_line = re.match(r"^(?:section|article)\s+(\d+[a-z]?)\b", q_low)
+    if not m_line and entry_body:
+        idx = entry_body.lower().find(q_low[:40])
+        if idx != -1:
+            preceding = entry_body[: idx + len(q_low[:40])].splitlines()
+            for ln in reversed(preceding):
+                m_prev = re.match(r"^\s*(?:section|article)\s+(\d+[a-z]?)\b", ln, re.I)
+                if m_prev:
+                    m_line = m_prev
+                    break
+    if m_line:
+        sec_num = m_line.group(1).lower()
+        for p in entry_provisions:
+            if re.search(rf"\b(?:section|article)\s+{re.escape(sec_num)}\b", p, re.I):
+                return p
+    return ref_article
+
+
 def _materialize_llm_response(
     llm_out: LLMSynthesisOutput,
     raw_query: str,
@@ -772,6 +816,7 @@ def _materialize_llm_response(
     resolved_citations: List[CitedArticle] = []
     for ref in llm_out.cited_articles:
         exact_quote = (ref.exact_quote or "").strip()
+        resolved_label = ref.article
         if ref.sentence_ids:
             matched_entries = [
                 sentence_lookup[sid.strip().upper()]
@@ -793,9 +838,15 @@ def _materialize_llm_response(
                     exact_quote = combined
                 else:
                     exact_quote = max(same_doc, key=lambda e: len(e["text"]))["text"]
+                resolved_label = _resolve_label_for_quote(
+                    ref.article,
+                    exact_quote,
+                    same_doc[0].get("provisions") or [],
+                    same_doc[0].get("body") or "",
+                )
         resolved_citations.append(
             CitedArticle(
-                article=ref.article,
+                article=resolved_label,
                 part=ref.part or "",
                 exact_quote=exact_quote,
             )
@@ -903,6 +954,32 @@ def verify_prose_citations(answer: str, docs: List[Dict[str, Any]]) -> Tuple[str
     cleaned = re.sub(
         r"\b(Article|Section)\s+(\d+[A-Za-z]?)(?:\s*/\s*\d+[A-Za-z]?)?(?:\s*\([^)]+\))?\b",
         _check_bare_ref,
+        cleaned,
+        flags=re.I,
+    )
+
+    # Pass 3: plural lists like 'Sections 3, 6 and 7' or 'Articles 14, 19 and 21'
+    def _check_plural_list(match: re.Match) -> str:
+        nonlocal removed
+        kind = match.group(1)
+        nums_raw = match.group(2)
+        nums = re.findall(r"\d+[A-Za-z]?", nums_raw)
+        is_art = kind.lower().startswith("art")
+        allowed_pool = allowed_articles if is_art else allowed_sections
+        kept_nums = [n for n in nums if n.lower() in allowed_pool]
+        if len(kept_nums) == len(nums):
+            return match.group(0)
+        removed += len(nums) - len(kept_nums)
+        if not kept_nums:
+            return "__UNVERIFIED_REF__"
+        if len(kept_nums) == 1:
+            singular = "Article" if is_art else "Section"
+            return f"{singular} {kept_nums[0]}"
+        return f"{kind} {', '.join(kept_nums[:-1])} and {kept_nums[-1]}"
+
+    cleaned = re.sub(
+        r"\b(Articles|Sections)\s+(\d+[A-Za-z]?(?:\s*(?:,|and|&)\s*\d+[A-Za-z]?)+)\b",
+        _check_plural_list,
         cleaned,
         flags=re.I,
     )
@@ -1200,6 +1277,52 @@ def verify_grounded_response(
 
     resp.cited_articles = kept
     resp.dropped_citations_count = dropped
+
+    # B25: Ensure every Section/Article named in answer prose has its own citation entry with matching quote
+    if resp.answer and not resp.is_out_of_scope:
+        prose_targets: List[str] = []
+        for m_single in re.finditer(r"\b(Article|Section)\s+(\d+[A-Za-z]?)\b", resp.answer, re.I):
+            prose_targets.append(f"{m_single.group(1).title()} {m_single.group(2)}")
+        for m_plural in re.finditer(
+            r"\b(Articles|Sections)\s+(\d+[A-Za-z]?(?:\s*(?:,|and|&)\s*\d+[A-Za-z]?)+)\b",
+            resp.answer,
+            re.I,
+        ):
+            singular = "Article" if m_plural.group(1).lower().startswith("art") else "Section"
+            for num in re.findall(r"\d+[A-Za-z]?", m_plural.group(2)):
+                prose_targets.append(f"{singular} {num}")
+
+        seen_targets = set()
+        for target in prose_targets:
+            t_key = target.lower()
+            if t_key in seen_targets:
+                continue
+            seen_targets.add(t_key)
+            t_kind, t_num = target.split(None, 1)
+            t_bare_re = re.compile(rf"\b{re.escape(t_kind)}\s+{re.escape(t_num)}\b", re.I)
+            if any(matches_ref(target, [c.article]) or t_bare_re.search(c.article) for c in resp.cited_articles):
+                continue
+            # Find the matching retrieved doc and extract the quote for this specific provision
+            for d in docs:
+                meta = d.get("metadata", {}) or {}
+                d_provs = list(meta.get("provisions") or [])
+                if meta.get("article_number") and meta["article_number"] not in d_provs:
+                    d_provs.append(meta["article_number"])
+                matched_label = next(
+                    (p for p in d_provs if matches_ref(target, [p]) or t_bare_re.search(p)),
+                    None,
+                )
+                if matched_label:
+                    sec_quote = _extract_quote_for_provision(target, d)
+                    if len(sec_quote) > 10:
+                        resp.cited_articles.append(
+                            CitedArticle(
+                                article=matched_label,
+                                part=meta.get("part") or meta.get("source") or "Indian Legal Corpus",
+                                exact_quote=sec_quote,
+                            )
+                        )
+                    break
 
     # If all citations dropped, return honest lack of grounding response (Reviewer Item 2)
     if dropped > 0 and not kept:

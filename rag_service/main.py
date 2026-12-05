@@ -396,7 +396,7 @@ def _build_cache_context(request: AskRequest) -> Tuple[str, List[Dict[str, Any]]
     )
     hist_repr = json.dumps(bounded_history, sort_keys=True) if bounded_history else ""
     hist_hash = hashlib.sha256(hist_repr.encode("utf-8")).hexdigest()[:16]
-    VERIFIER_VERSION = "v7"
+    VERIFIER_VERSION = "v8"
     cache_key = (
         f"v6_{CORPUS_VERSION}_{PROMPT_VERSION}_{VERIFIER_VERSION}_{active_mode}_"
         f"{request.language}_{clean_query.lower()}_{request.top_k}_{hist_hash}"
@@ -463,6 +463,7 @@ def ask_legal_question(request: AskRequest):
 
     cached = _CACHE.get(cache_key)
     if cached:
+        logger.info("RAG /ask served via path=cache_hit mode=%s", active_mode)
         return ComprehensiveRAGResponse(**cached)
 
     try:
@@ -502,6 +503,7 @@ async def ask_legal_question_stream(request: AskRequest):
 
     cached = _CACHE.get(cache_key)
     if cached:
+        logger.info("RAG /ask/stream served via path=cache_hit mode=%s", active_mode)
         async def _cached_stream():
             yield _format_sse_event("status", {"stage": "cache_hit", "message": "Retrieved verified answer"})
             yield _format_sse_event("token", {"delta": cached.get("answer", "")})
@@ -534,6 +536,7 @@ async def ask_legal_question_stream(request: AskRequest):
                     yield _format_sse_event("token", {"delta": value})
                 elif kind == "final":
                     elapsed = round(time.time() - start_time, 3)
+                    logger.info("RAG /ask/stream served via path=%s", getattr(value, "generation_mode", active_mode))
                     payload = _format_comprehensive_payload(value, clean_query, elapsed)
                     if _should_cache_response(value, active_mode):
                         _CACHE.set(cache_key, payload)

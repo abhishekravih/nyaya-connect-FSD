@@ -565,3 +565,52 @@ def test_b21_urgency_capped_at_medium_without_arrest_detention_custody():
     assert verified.urgency_level == "Medium"
     assert verified.consult_lawyer_immediately is False
 
+
+def test_b25_every_prose_section_has_matching_citation_and_label():
+    """B25 & B18: With retrieved=[RTI 3, 6, 7], answer naming Sections 3, 6 and 7 produces 3 citations with matching labels/quotes, no Section 19, and keeps Rs 10 fee."""
+    from rag_chain import CitedArticle, RAGLegalResponse, verify_grounded_response
+
+    docs = [
+        {
+            "text": "Section 3: Subject to the provisions of this Act, all citizens shall have the right to information.",
+            "metadata": {"article_number": "RTI 2005 Section 3", "provisions": ["RTI 2005 Section 3"], "source": "RTI Act 2005"},
+        },
+        {
+            "text": "Section 6: A person who desires to obtain any information shall make a request in writing accompanying a Rs 10 fee.",
+            "metadata": {"article_number": "RTI 2005 Section 6", "provisions": ["RTI 2005 Section 6"], "source": "RTI Act 2005"},
+        },
+        {
+            "text": "Section 7: The CPIO or SPIO shall dispose of the request within thirty days of receipt.",
+            "metadata": {"article_number": "RTI 2005 Section 7", "provisions": ["RTI 2005 Section 7"], "source": "RTI Act 2005"},
+        },
+    ]
+    # Simulate LLM only returning Section 3 citation while prose mentions Sections 3, 6 and 7
+    resp = RAGLegalResponse(
+        query="How can I file an RTI request and what is the reply time?",
+        answer=(
+            "Under Sections 3, 6 and 7 of the RTI Act, citizens have the right to information, "
+            "can apply in writing with a Rs 10 fee, and receive a reply within thirty days."
+        ),
+        cited_articles=[
+            CitedArticle(
+                article="RTI 2005 Section 3",
+                part="Chapter II",
+                exact_quote="Subject to the provisions of this Act, all citizens shall have the right to information.",
+            )
+        ],
+        recommended_case_category="Civil",
+        urgency_level="Low",
+        suggested_action=(
+            "Submit a written RTI request with a Rs 10 fee to the CPIO/SPIO. "
+            "File a first appeal to the senior officer as per Section 19 of the Act."
+        ),
+    )
+    verified, _ = verify_grounded_response(resp, docs)
+    assert len(verified.cited_articles) == 3
+    by_label = {c.article: c.exact_quote for c in verified.cited_articles}
+    assert "RTI 2005 Section 3" in by_label and "right to information" in by_label["RTI 2005 Section 3"]
+    assert "RTI 2005 Section 6" in by_label and "Rs 10 fee" in by_label["RTI 2005 Section 6"]
+    assert "RTI 2005 Section 7" in by_label and "thirty days" in by_label["RTI 2005 Section 7"]
+    assert "Section 19" not in verified.suggested_action
+    assert "Rs 10" in verified.suggested_action
+
