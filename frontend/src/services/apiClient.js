@@ -433,3 +433,41 @@ export async function updateMilestone(bookingId, milestoneIndex, status) {
   await wait();
   return { bookingId, milestoneIndex, status };
 }
+
+/**
+ * Strips internal sentence IDs like (P1-S2), (see P1-S2 to P1-S4), (P1-S2-P1-S4), (P2-S1, P2-S2)
+ * without touching valid surrounding prose spacing.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripSentenceIdMarkers(text) {
+  if (!text || typeof text !== 'string') return text || '';
+  return text
+    .replace(
+      /\s*[(\[]\s*(?:see\s+)?P\d+-S\d+(?:\s*(?:,|to|-|–|and|&)\s*P\d+-S\d+)*\s*[)\]]/gi,
+      ''
+    )
+    .replace(/\bP\d+-S\d+(?:\s*(?:to|-|–)\s*P\d+-S\d+)?\b/gi, '')
+    .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(/[ \t]+([.,;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Splits markdown **bold** spans into safe structured segments for React rendering (no dangerouslySetInnerHTML).
+ * @param {string} text
+ * @returns {Array<{ text: string, bold: boolean }>}
+ */
+export function parseBoldSegments(text) {
+  if (!text || typeof text !== 'string') return [{ text: '', bold: false }];
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts
+    .filter((p) => p.length > 0)
+    .map((part) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return { text: part.slice(2, -2), bold: true };
+      }
+      return { text: part.replace(/\*\*/g, ''), bold: false };
+    });
+}

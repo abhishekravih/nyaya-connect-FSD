@@ -217,3 +217,29 @@ test('askLegalQuestionStream parses chunked SSE status, token, and done frames v
     globalThis.fetch = originalFetch;
   }
 });
+
+test('stripSentenceIdMarkers removes single, range, and comma sentence markers cleanly', () => {
+  const inputs = [
+    'Right to life (P1-S2).',
+    'Arrest safeguards (see P1-S2 to P1-S4) apply.',
+    'Custody rules (P1-S2-P1-S4) govern detention.',
+    'Multiple clauses (P2-S1, P2-S2) are cited.',
+  ];
+  for (const text of inputs) {
+    const cleaned = api.stripSentenceIdMarkers(text);
+    assert.equal(/P\d+-S\d+/.test(cleaned), false, `Found leaked marker in: ${cleaned}`);
+    assert.equal(cleaned.includes('()'), false);
+    assert.equal(cleaned.includes('  '), false);
+  }
+});
+
+test('parseBoldSegments parses **text** without literal asterisks', () => {
+  const segments = api.parseBoldSegments('See **Arnesh Kumar v. State of Bihar** for bail rules.');
+  assert.deepEqual(segments, [
+    { text: 'See ', bold: false },
+    { text: 'Arnesh Kumar v. State of Bihar', bold: true },
+    { text: ' for bail rules.', bold: false },
+  ]);
+  const plain = segments.map((s) => s.text).join('');
+  assert.equal(plain.includes('*'), false);
+});

@@ -18,6 +18,8 @@ import {
   checkRagHealth,
   isDemoMarketplace,
   isRagConfigured,
+  parseBoldSegments,
+  stripSentenceIdMarkers,
   submitVoiceQuery,
 } from '../services/apiClient';
 import { useBooking } from '../context/BookingContext';
@@ -439,6 +441,24 @@ export default function ChatWindow() {
   );
 }
 
+function FormattedLegalText({ text }) {
+  const cleaned = stripSentenceIdMarkers(text || '');
+  const segments = parseBoldSegments(cleaned);
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.bold ? (
+          <strong key={idx} className="font-semibold text-text-primary">
+            {seg.text}
+          </strong>
+        ) : (
+          <span key={idx}>{seg.text}</span>
+        )
+      )}
+    </>
+  );
+}
+
 function Message({ message: m }) {
   const prefersReducedMotion = useReducedMotion();
   const isAI = m.role === 'assistant';
@@ -458,7 +478,7 @@ function Message({ message: m }) {
     : isOos
     ? 'Out of Scope · Outside Indian Legal Corpus'
     : hasCitations
-    ? `${uniqueIds.join(', ')} · Legal Information - Verified via RAG`
+    ? `${uniqueIds.join(', ')} · Sources retrieved`
     : 'NyayaConnect Assistant · General Guidance';
 
   const statusPillClass = isBlocked
@@ -483,7 +503,13 @@ function Message({ message: m }) {
             : 'bg-orange text-background'
         }`}
       >
-        {bodyText || (isStreaming ? 'Connecting to legal knowledge base…' : '')}
+        {bodyText ? (
+          <FormattedLegalText text={bodyText} />
+        ) : isStreaming ? (
+          'Connecting to legal knowledge base…'
+        ) : (
+          ''
+        )}
         {isStreaming && bodyText && (
           <span
             aria-hidden="true"
@@ -521,7 +547,7 @@ function Message({ message: m }) {
             )}
           </div>
 
-          {!isBlocked && m.consult_lawyer_immediately && (
+          {!isBlocked && m.urgency_level === 'High' && (
             <div
               role="alert"
               className="mt-3 flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3.5 text-xs leading-5 text-rose-100"
@@ -550,7 +576,7 @@ function Message({ message: m }) {
               <Compass size={15} className="mt-0.5 shrink-0 text-orange" />
               <span>
                 <strong className="text-text-primary">Suggested action: </strong>
-                {m.suggested_action}
+                <FormattedLegalText text={m.suggested_action} />
               </span>
             </div>
           )}
