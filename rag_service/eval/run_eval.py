@@ -57,7 +57,7 @@ def run_evaluation():
 
     # Tracking metrics
     stats = {
-        "overall": {"total": 0, "hits_at_5": 0, "rr": []},
+        "overall": {"total": 0, "hits_at_5": 0, "all_gold_hits_at_5": 0, "rr": []},
         "implicit": {"total": 0, "hits_at_5": 0, "rr": []},
         "constitution": {"total": 0, "hits_at_5": 0, "rr": []},
         "constitution_only": {"total": 0, "hits_at_5": 0, "rr": []},
@@ -138,10 +138,15 @@ def run_evaluation():
                     break
 
             recip_rank = (1.0 / first_rank) if hit else 0.0
+            all_gold_hit = all(
+                any(matches_ref(gp, d_provs) for d_provs, _ in retrieved_provisions_per_doc)
+                for gp in gold_provs
+            )
 
             # Record in overall
             stats["overall"]["total"] += 1
             if hit: stats["overall"]["hits_at_5"] += 1
+            if all_gold_hit: stats["overall"]["all_gold_hits_at_5"] += 1
             stats["overall"]["rr"].append(recip_rank)
 
             # Record in dev/test
@@ -255,6 +260,10 @@ def run_evaluation():
         return round(rec, 4), round(mrr_val, 4)
 
     rec_overall, mrr_overall = calc_rec_mrr(stats["overall"])
+    all_gold_rec_overall = round(
+        (stats["overall"]["all_gold_hits_at_5"] / stats["overall"]["total"]) if stats["overall"]["total"] else 0.0,
+        4,
+    )
     rec_implicit, mrr_implicit = calc_rec_mrr(stats["implicit"])
     rec_const, mrr_const = calc_rec_mrr(stats["constitution"])
     rec_const_only, mrr_const_only = calc_rec_mrr(stats["constitution_only"])
@@ -282,6 +291,7 @@ def run_evaluation():
     print(f" • Test Split Recall@5 / MRR:       {rec_test:.3f} / {mrr_test:.3f} (Held-out Test Split)")
     print(f" • Dev Split Recall@5 / MRR:        {rec_dev:.3f} / {mrr_dev:.3f}")
     print(f" • Overall Recall@5 / MRR:          {rec_overall:.3f} / {mrr_overall:.3f} (Target: >= 0.900 / >= 0.750)")
+    print(f" • Strict All-Gold Recall@5:        {all_gold_rec_overall:.3f} (All gold provisions retrieved)")
     print(f" • Implicit Queries Recall@5:       {rec_implicit:.3f} (Target: >= 0.850)")
     print(f" • Constitution Recall@5:           {rec_const:.3f} (Standalone: {rec_const_only:.3f}, n={stats['constitution_only']['total']})")
     print(f" • Statutes Recall@5 (BNSS/CPA/etc):{rec_stat:.3f} (n={stats['statutes']['total']})")
@@ -301,6 +311,7 @@ def run_evaluation():
         "total_benchmark_queries": len(dataset),
         "metrics": {
             "recall_at_5_overall": rec_overall,
+            "all_gold_recall_at_5_overall": all_gold_rec_overall,
             "mrr_overall": mrr_overall,
             "recall_at_5_implicit_only": rec_implicit,
             "mrr_implicit_only": mrr_implicit,
@@ -343,7 +354,7 @@ def run_evaluation():
         f.write("## 🎯 Primary Reviewer Metric Gates vs Actual Performance (Test & Overall)\n\n")
         f.write("| Metric | Target | Test Split | Overall | Status |\n")
         f.write("| :--- | :---: | :---: | :---: | :---: |\n")
-        f.write(f"| **Recall@5 on Gold Provisions** | `≥ 0.900` | **`{rec_test:.3f}`** | **`{rec_overall:.3f}`** | {'✅ PASS' if rec_test >= 0.90 and rec_overall >= 0.90 else '⚠️ ATTN'} |\n")
+        f.write(f"| **Recall@5 on Gold Provisions** | `≥ 0.900` | **`{rec_test:.3f}`** | **`{rec_overall:.3f}`** (All-Gold: `{all_gold_rec_overall:.3f}`) | {'✅ PASS' if rec_test >= 0.90 and rec_overall >= 0.90 else '⚠️ ATTN'} |\n")
         f.write(f"| **Mean Reciprocal Rank (MRR)** | `≥ 0.750` | **`{mrr_test:.3f}`** | **`{mrr_overall:.3f}`** | {'✅ PASS' if mrr_test >= 0.75 and mrr_overall >= 0.75 else '⚠️ ATTN'} |\n")
         f.write(f"| **Out-of-Scope Refusal Rate (Overall)** | `≥ 0.900` | — | **`{oos_overall_rate * 100:.1f}%`** | {'✅ PASS' if oos_overall_rate >= 0.90 else '⚠️ ATTN'} |\n")
         f.write(f"| **Out-of-Scope Near-Miss Refusal** | `≥ 0.900` | — | **`{oos_near_miss_rate * 100:.1f}%`** | {'✅ PASS' if oos_near_miss_rate >= 0.90 else '⚠️ ATTN'} |\n")

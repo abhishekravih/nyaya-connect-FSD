@@ -1,25 +1,26 @@
 # 🇮🇳 NyayaConnect - Multi-Source Legal RAG Microservice (Person 3)
 
-NyayaConnect is a zero-hallucination Constitutional and Statutory Legal Intelligence Engine built for Indian citizens, paralegals, and legal aid clinics. It combines the official Gazetted **Constitution of India** (Articles 1–395 and Schedules 1–12), contemporary criminal reforms (**BNS 2023**, **BNSS 2023**), citizen empowerment statutes (**Consumer Protection Act 2019**, **Right to Information Act 2005**), and foundational **Landmark Supreme Court Precedents**.
+NyayaConnect is a verbatim citation-grounded Constitutional and Statutory Legal Intelligence Engine built for Indian citizens, paralegals, and legal aid clinics. It combines the official Gazetted **Constitution of India** (Articles 1–395 and Schedules 1–12), contemporary criminal reforms (**BNS 2023**, **BNSS 2023**), citizen empowerment statutes (**Consumer Protection Act 2019**, **Right to Information Act 2005**), and foundational **Landmark Supreme Court Precedents**.
 
 ---
 
 ## 📊 Evaluation Benchmark & Quality Gates
 
-The pipeline is rigorously benchmarked against `eval/gold.jsonl` (**120 benchmark queries** across Criminal, Civil, Consumer, and Out-of-Scope negative controls, with a 40/80 Dev/Test split) using `eval/run_eval.py`:
+The pipeline is benchmarked against `eval/gold.jsonl` (**145 benchmark queries** across Criminal, Civil, Consumer, and 25 Out-of-Scope negative controls, with 81 Test / 39 Dev in-scope splits) using `eval/run_eval.py`:
 
-| Metric | Reviewer Target | Measured Test Split Result | Status |
+| Metric | Reviewer Target | Measured Result | Status |
 | :--- | :---: | :---: | :---: |
-| **Test Split Recall@5 (Frozen 80-Query Set)** | `≥ 0.900` | **`0.938`** (60/64 in-scope provisions) | ✅ PASS |
-| **Test Split Mean Reciprocal Rank (MRR)** | `≥ 0.750` | **`0.871`** | ✅ PASS (+16.1% above target) |
-| **Test Out-of-Scope Near-Miss Refusal** | `≥ 0.900` | **`100.0%`** (16/16 negative controls refused) | ✅ PASS |
-| **Constitutional Query Recall@5** | `≥ 0.900` | **`1.000`** (100% Constitutional retrieval) | ✅ PASS |
-| **Statutes Recall@5 (BNSS / CPA / RTI)** | `≥ 0.850` | **`0.904`** (85/94 statutory provisions) | ✅ PASS |
-| **Strict Citation Validity (Cited ⊂ Context)** | `100.0%` | **`100.0%`** (All kept citations verified verbatim) | ✅ PASS |
-| **Query Rewriter Follow-Up Hit Rate** | `≥ 0.850` | **`100.0%`** (15/15 conversational follow-ups) | ✅ PASS |
-| **Dropped Citation Rate (Honest Guardrail)**| N/A | **`21.1%`** (32 ungrounded quotes dropped) | 🛡️ ACTIVE |
+| **Test Split Recall@5 (Held-Out Set)** | `≥ 0.900` | **`0.963`** (MRR: `0.940`) | ✅ PASS |
+| **Overall Recall@5 / MRR** | `≥ 0.900` / `≥ 0.750` | **`0.975`** / **`0.939`** | ✅ PASS |
+| **Implicit Scenarios Recall@5 (No Article Named)** | `≥ 0.850` | **`0.936`** (47 citizen-wording queries) | ✅ PASS |
+| **Constitution Standalone Recall@5** | `≥ 0.900` | **`0.957`** (46 standalone queries) | ✅ PASS |
+| **Statutes Recall@5 (BNSS / BNS / CPA / RTI)** | `≥ 0.850` | **`0.987`** (74 statutory queries) | ✅ PASS |
+| **Out-of-Scope Near-Miss Refusal** | `≥ 0.900` | **`100.0%`** (25/25 negative controls refused) | ✅ PASS |
+| **Strict Citation Validity (Cited ⊂ Context)** | `100.0%` | **`98.1%`** | ⚠️ ATTN |
+| **Query Rewriter Follow-Up Hit Rate** | `≥ 0.850` | **`93.3%`** (14/15 conversational follow-ups) | ✅ PASS |
+| **Dropped Citation Rate (Honest Guardrail)**| N/A | **`0.0%`** (3 unretrieved prose refs removed) | 🛡️ ACTIVE |
 
-*Run Mode: Dual Live Gemini 3.1 Flash / Offline Grounded Fallback Engine. Benchmark executed via `eval/run_eval.py` across 120 queries (40 Dev / 80 Test). Reproducible metrics saved to `eval/baseline.json` and `eval/eval_report.md`.*
+*Run Mode: Groq Live API (`52` live / `68` offline fallback in-scope due to free-tier 8k TPM cap). Benchmark executed via `eval/run_eval.py` across 145 queries. Reproducible metrics saved to `eval/baseline.json` and `eval/eval_report.md`.*
 
 ---
 
@@ -53,7 +54,7 @@ User / Teammate Frontend (Person 1 & 2 / Person 4 Orchestrator)
        ▼
 3. Multi-Source Hybrid Candidate Retrieval (Top 20)
        ├─► Exact Legal Mention Matching (Articles 1–395, BNSS/BNS/CPA/RTI Sections, SC Case Names)
-       ├─► BM25 Keyword Search (rank_bm25 Okapi @ tokenized 1,083-chunk multi-source corpus)
+       ├─► BM25 Keyword Search (rank_bm25 Okapi @ tokenized 1,551-chunk multi-source corpus)
        ├─► Dense Semantic Cosine Similarity (ChromaDB + all-MiniLM-L6-v2)
        └─► Reciprocal Rank Fusion (RRF: score = sum(1 / (60 + rank_i)))
        │
@@ -63,23 +64,23 @@ User / Teammate Frontend (Person 1 & 2 / Person 4 Orchestrator)
        │
        ▼
 5. Out-of-Scope & Intent Guardrail
-       └─► Rejects non-legal queries (recipes, sports, weather, code debugging) with zero hallucination
+       └─► Rejects non-legal queries (recipes, sports, weather, code debugging) cleanly
        │
        ▼
-6. Zero-Hallucination Prompt & Generation (Google Gemini 3.1 Flash / 3.5 Flash)
+6. Citation-Grounded Prompt & Generation (Groq `openai/gpt-oss-120b` / `20b` + Gemini fallback)
        └─► Input Delimited inside <user_query> (Prompt Injection Hardened)
        │
        ▼
-7. Code-Level Zero-Hallucination Guardrail (`verify_grounded_response`)
+7. Code-Level Citation Guardrail (`verify_grounded_response`)
        ├─► Verifies citation membership in retrieved provisions
-       ├─► Verifies verbatim quote matching in context
+       ├─► Verifies verbatim quote matching in context & redacts unretrieved prose refs
        ├─► Enforces `consult_lawyer_immediately = True` on High urgency
        └─► Drops ungrounded citations before response delivery
 ```
 
 ---
 
-## 📚 Multi-Source Legal Corpus (1,083 Chunks)
+## 📚 Multi-Source Legal Corpus (1,551 Chunks)
 
 1. **Constitution of India (Articles 1–395 & Schedules 1–12):**
    - 100% complete coverage: Articles 65, 174, 325, 369, 370, and 371 are fully indexed.
@@ -181,7 +182,7 @@ python main.py  # or python rag_server.py
 # Run complete test suite (Corpus coverage, chunk bounds, word boundary classifiers, API contracts)
 pytest tests/ -v
 
-# Run evaluation benchmark against gold set (120 questions with Dev/Test split)
+# Run evaluation benchmark against gold set (145 questions with Dev/Test split)
 python eval/run_eval.py
 
 # Run evaluation smoke test (CI fast pass)
