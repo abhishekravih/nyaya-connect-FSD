@@ -2,7 +2,7 @@
 NyayaConnect Database Seeder Script (Person 2 - Backend & DB)
 Populates the relational database with:
 - 4 Normalized relational tables (users, lawyers, bookings, case_milestones)
-- 30 Realistic Indian lawyer profiles (10 Civil, 10 Consumer, 10 Criminal)
+- 39 Realistic Indian lawyer profiles (13 Civil, 13 Consumer, 13 Criminal)
 - Realistic DECIMAL(10,2) fee structures across Bengaluru and major Indian cities
 - Test Client and Lawyer accounts with bcrypt-hashed passwords
 """
@@ -19,7 +19,7 @@ import models
 from auth.jwt_handler import get_password_hash
 
 LAWYERS_DATA = [
-    # ================= 10 CIVIL LAWYERS =================
+    # ================= 13 CIVIL LAWYERS =================
     {
         "full_name": "Adv. Rajeshwari Iyer",
         "bar_council_id": "KAR/1024/2011",
@@ -170,8 +170,53 @@ LAWYERS_DATA = [
         "full_case_estimate": Decimal("72000.00"),
         "rating": Decimal("4.78"),
     },
+    {
+        "full_name": "Adv. Ashwin Deshpande",
+        "bar_council_id": "KAR/3108/2013",
+        "category": models.CaseCategory.Civil,
+        "experience_years": 12,
+        "languages": "English, Kannada, Hindi, Marathi",
+        "city": "Bengaluru",
+        "phone": "+91-9845310831",
+        "email": "ashwin.deshpande@nyayaconnect.in",
+        "consultation_fee": Decimal("2000.00"),
+        "drafting_fee": Decimal("11500.00"),
+        "hearing_fee": Decimal("7500.00"),
+        "full_case_estimate": Decimal("60000.00"),
+        "rating": Decimal("4.76"),
+    },
+    {
+        "full_name": "Adv. Nandini Gowda",
+        "bar_council_id": "KAR/4725/2017",
+        "category": models.CaseCategory.Civil,
+        "experience_years": 8,
+        "languages": "English, Kannada, Telugu",
+        "city": "Bengaluru",
+        "phone": "+91-9845321932",
+        "email": "nandini.gowda@nyayaconnect.in",
+        "consultation_fee": Decimal("1400.00"),
+        "drafting_fee": Decimal("8500.00"),
+        "hearing_fee": Decimal("5500.00"),
+        "full_case_estimate": Decimal("46000.00"),
+        "rating": Decimal("4.68"),
+    },
+    {
+        "full_name": "Adv. Prashanth Murthy",
+        "bar_council_id": "KAR/1984/2010",
+        "category": models.CaseCategory.Civil,
+        "experience_years": 15,
+        "languages": "English, Kannada, Tamil, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845333033",
+        "email": "prashanth.murthy@nyayaconnect.in",
+        "consultation_fee": Decimal("2400.00"),
+        "drafting_fee": Decimal("14000.00"),
+        "hearing_fee": Decimal("9000.00"),
+        "full_case_estimate": Decimal("78000.00"),
+        "rating": Decimal("4.84"),
+    },
 
-    # ================= 10 CONSUMER COURT LAWYERS =================
+    # ================= 13 CONSUMER COURT LAWYERS =================
     {
         "full_name": "Adv. Deepa Nambiar",
         "bar_council_id": "KAR/2341/2015",
@@ -322,8 +367,53 @@ LAWYERS_DATA = [
         "full_case_estimate": Decimal("36000.00"),
         "rating": Decimal("4.76"),
     },
+    {
+        "full_name": "Adv. Keerthi Kamath",
+        "bar_council_id": "KAR/3614/2016",
+        "category": models.CaseCategory.Consumer,
+        "experience_years": 9,
+        "languages": "English, Kannada, Konkani, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845344134",
+        "email": "keerthi.kamath@nyayaconnect.in",
+        "consultation_fee": Decimal("1300.00"),
+        "drafting_fee": Decimal("7000.00"),
+        "hearing_fee": Decimal("4500.00"),
+        "full_case_estimate": Decimal("34000.00"),
+        "rating": Decimal("4.74"),
+    },
+    {
+        "full_name": "Adv. Siddharth Bhat",
+        "bar_council_id": "KAR/2890/2014",
+        "category": models.CaseCategory.Consumer,
+        "experience_years": 11,
+        "languages": "English, Kannada, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845355235",
+        "email": "siddharth.bhat@nyayaconnect.in",
+        "consultation_fee": Decimal("1600.00"),
+        "drafting_fee": Decimal("8500.00"),
+        "hearing_fee": Decimal("5500.00"),
+        "full_case_estimate": Decimal("42000.00"),
+        "rating": Decimal("4.79"),
+    },
+    {
+        "full_name": "Adv. Shruthi Kulkarni",
+        "bar_council_id": "KAR/5042/2018",
+        "category": models.CaseCategory.Consumer,
+        "experience_years": 7,
+        "languages": "English, Kannada, Marathi, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845366336",
+        "email": "shruthi.kulkarni@nyayaconnect.in",
+        "consultation_fee": Decimal("1000.00"),
+        "drafting_fee": Decimal("5500.00"),
+        "hearing_fee": Decimal("3800.00"),
+        "full_case_estimate": Decimal("26000.00"),
+        "rating": Decimal("4.64"),
+    },
 
-    # ================= 10 CRIMINAL LAWYERS =================
+    # ================= 13 CRIMINAL LAWYERS =================
     {
         "full_name": "Adv. Raghavendra Prasad",
         "bar_council_id": "KAR/4512/2006",
@@ -474,6 +564,51 @@ LAWYERS_DATA = [
         "full_case_estimate": Decimal("62000.00"),
         "rating": Decimal("4.72"),
     },
+    {
+        "full_name": "Adv. Girish Gowda",
+        "bar_council_id": "KAR/2156/2009",
+        "category": models.CaseCategory.Criminal,
+        "experience_years": 16,
+        "languages": "English, Kannada, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845377437",
+        "email": "girish.gowda@nyayaconnect.in",
+        "consultation_fee": Decimal("2800.00"),
+        "drafting_fee": Decimal("18000.00"),
+        "hearing_fee": Decimal("13000.00"),
+        "full_case_estimate": Decimal("110000.00"),
+        "rating": Decimal("4.87"),
+    },
+    {
+        "full_name": "Adv. Madhuri Shenoy",
+        "bar_council_id": "KAR/4398/2015",
+        "category": models.CaseCategory.Criminal,
+        "experience_years": 10,
+        "languages": "English, Kannada, Konkani, Hindi",
+        "city": "Bengaluru",
+        "phone": "+91-9845388538",
+        "email": "madhuri.shenoy@nyayaconnect.in",
+        "consultation_fee": Decimal("2000.00"),
+        "drafting_fee": Decimal("12500.00"),
+        "hearing_fee": Decimal("8500.00"),
+        "full_case_estimate": Decimal("74000.00"),
+        "rating": Decimal("4.77"),
+    },
+    {
+        "full_name": "Adv. Naveen Kumar",
+        "bar_council_id": "KAR/3765/2013",
+        "category": models.CaseCategory.Criminal,
+        "experience_years": 12,
+        "languages": "English, Kannada, Tamil, Telugu",
+        "city": "Bengaluru",
+        "phone": "+91-9845399639",
+        "email": "naveen.kumar@nyayaconnect.in",
+        "consultation_fee": Decimal("2200.00"),
+        "drafting_fee": Decimal("14000.00"),
+        "hearing_fee": Decimal("9500.00"),
+        "full_case_estimate": Decimal("82000.00"),
+        "rating": Decimal("4.81"),
+    },
 ]
 
 TEST_USERS = [
@@ -495,8 +630,8 @@ TEST_USERS = [
 
 def seed_database():
     """
-    Creates all normalized relational tables and populates exactly 30 lawyer profiles
-    (10 Civil, 10 Consumer, 10 Criminal) and test accounts with zero foreign-key errors.
+    Creates all normalized relational tables and populates exactly 39 lawyer profiles
+    (13 Civil, 13 Consumer, 13 Criminal) and test accounts with zero foreign-key errors.
     """
     print("=" * 70)
     print("NyayaConnect STEP 2: Database Table Creation & Lawyer Seeding")
@@ -526,8 +661,8 @@ def seed_database():
         user_count = db.query(models.User).count()
         print(f"  -> Total users in database: {user_count}")
 
-        # 3. Seed 30 Lawyers (10 Civil, 10 Consumer, 10 Criminal)
-        print("\n[3/3] Seeding 30 verified Indian lawyer profiles...")
+        # 3. Seed 39 Lawyers (13 Civil, 13 Consumer, 13 Criminal)
+        print("\n[3/3] Seeding 39 verified Indian lawyer profiles...")
         for lawyer_dict in LAWYERS_DATA:
             existing_lawyer = db.query(models.Lawyer).filter(
                 models.Lawyer.bar_council_id == lawyer_dict["bar_council_id"]
@@ -551,17 +686,17 @@ def seed_database():
 
         print("-" * 70)
         print(f"Lawyer Seeding Results:")
-        print(f"  - Civil Lawyers:     {civil_count}/10")
-        print(f"  - Consumer Lawyers:  {consumer_count}/10")
-        print(f"  - Criminal Lawyers:  {criminal_count}/10")
-        print(f"  - Total Lawyers:     {total_lawyers}/30")
+        print(f"  - Civil Lawyers:     {civil_count}/13")
+        print(f"  - Consumer Lawyers:  {consumer_count}/13")
+        print(f"  - Criminal Lawyers:  {criminal_count}/13")
+        print(f"  - Total Lawyers:     {total_lawyers}/39")
         print("-" * 70)
 
         # Verification Assertion
-        assert civil_count == 10, f"Expected 10 Civil lawyers, got {civil_count}"
-        assert consumer_count == 10, f"Expected 10 Consumer lawyers, got {consumer_count}"
-        assert criminal_count == 10, f"Expected 10 Criminal lawyers, got {criminal_count}"
-        assert total_lawyers == 30, f"Expected 30 total lawyers, got {total_lawyers}"
+        assert civil_count == 13, f"Expected 13 Civil lawyers, got {civil_count}"
+        assert consumer_count == 13, f"Expected 13 Consumer lawyers, got {consumer_count}"
+        assert criminal_count == 13, f"Expected 13 Criminal lawyers, got {criminal_count}"
+        assert total_lawyers == 39, f"Expected 39 total lawyers, got {total_lawyers}"
 
         print("[SUCCESS] Zero foreign-key or validation errors encountered.")
         print("[SUCCESS] All currency fields verified as DECIMAL(10,2).")

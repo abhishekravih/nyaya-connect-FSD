@@ -39,7 +39,7 @@ def test_milestone_fee_split_precision():
     assert s1 + s2 + s3 + s4 == total_fee
 
 def test_seeded_lawyer_counts_and_types():
-    """Verify 30 seeded lawyers exist in database with 10 in each category."""
+    """Verify 39 seeded lawyers exist in database with 13 in each category."""
     db = SessionLocal()
     try:
         civil = db.query(models.Lawyer).filter(models.Lawyer.category == models.CaseCategory.Civil).count()
@@ -47,10 +47,10 @@ def test_seeded_lawyer_counts_and_types():
         criminal = db.query(models.Lawyer).filter(models.Lawyer.category == models.CaseCategory.Criminal).count()
         total = db.query(models.Lawyer).count()
 
-        assert civil == 10, f"Expected 10 Civil lawyers, found {civil}"
-        assert consumer == 10, f"Expected 10 Consumer lawyers, found {consumer}"
-        assert criminal == 10, f"Expected 10 Criminal lawyers, found {criminal}"
-        assert total == 30, f"Expected 30 total lawyers, found {total}"
+        assert civil == 13, f"Expected 13 Civil lawyers, found {civil}"
+        assert consumer == 13, f"Expected 13 Consumer lawyers, found {consumer}"
+        assert criminal == 13, f"Expected 13 Criminal lawyers, found {criminal}"
+        assert total == 39, f"Expected 39 total lawyers, found {total}"
 
         first_lawyer = db.query(models.Lawyer).first()
         assert isinstance(first_lawyer.consultation_fee, Decimal)
@@ -71,11 +71,11 @@ def test_root_health_check():
     assert data["port"] == 8000
 
 def test_list_all_lawyers():
-    """Verify GET /api/v1/lawyers returns all 30 seeded lawyers by default."""
+    """Verify GET /api/v1/lawyers returns all 39 seeded lawyers by default."""
     response = client.get("/api/v1/lawyers")
     assert response.status_code == 200
     data = response.json()
-    assert len(data) == 30
+    assert len(data) == 39
     assert "full_name" in data[0]
     assert "bar_council_id" in data[0]
 
@@ -85,7 +85,7 @@ def test_filter_by_category():
         response = client.get(f"/api/v1/lawyers?category={cat}")
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 10
+        assert len(data) == 13
         assert all(lawyer["category"] == cat for lawyer in data)
 
 def test_filter_by_max_budget():
