@@ -75,7 +75,9 @@ DEFAULT_ORIGINS = [
     "http://localhost:8000",
     "http://127.0.0.1:8000",
     "https://nyayaconnect.vercel.app",
-    "https://nyaya-connect-fsd.vercel.app"
+    "https://nyaya-connect-fsd.vercel.app",
+    "https://nyayaconnect-gamma.vercel.app",
+    "https://frontend-green-eight-2qqlhiuss3.vercel.app"
 ]
 env_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 allowed_origins = list(set(DEFAULT_ORIGINS + env_origins))
