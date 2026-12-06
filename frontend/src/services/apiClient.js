@@ -142,7 +142,16 @@ async function request(path, options = {}) {
   }
   return res.json();
 }
-
+async function localRequest(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res, `Request failed (${res.status})`));
+  }
+  return res.json();
+}
 /**
  * Checks RAG health via the canonical backend gateway (`GET /api/v1/health/rag`).
  * @returns {Promise<import('../types/legal').RagHealthStatus>}
@@ -173,13 +182,13 @@ export async function checkRagHealth() {
 }
 
 export async function getLawyers(filters = {}) {
-  if (!mocked) return request(`/lawyers?${new URLSearchParams(filters)}`);
+  if (!mocked) return localRequest(`/api/lawyers?${new URLSearchParams(filters)}`);
   await wait();
   return lawyers.filter((l) => !filters.category || l.category === filters.category);
 }
 
 export async function getLawyerById(id) {
-  if (!mocked) return request(`/lawyers/${id}`);
+  if (!mocked) return localRequest(`/api/lawyers/${encodeURIComponent(id)}`);
   await wait();
   return lawyers.find((l) => l.lawyer_id === id) || null;
 }
@@ -442,7 +451,7 @@ export async function submitVoiceQuery(
 
 export async function createBooking(payload) {
   if (!mocked) {
-    return request('/bookings', {
+    return localRequest('/api/bookings', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -452,7 +461,7 @@ export async function createBooking(payload) {
 }
 
 export async function getBookings() {
-  if (!mocked) return request('/bookings');
+  if (!mocked) return localRequest('/api/bookings');
   await wait();
   if (typeof window === 'undefined') return [];
   try {
@@ -464,7 +473,7 @@ export async function getBookings() {
 
 export async function updateMilestone(bookingId, milestoneIndex, status) {
   if (!mocked) {
-    return request(`/bookings/${bookingId}/milestones/${milestoneIndex}`, {
+    return localRequest(`/api/bookings/${bookingId}/milestones/${milestoneIndex}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     });
