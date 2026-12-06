@@ -5,11 +5,13 @@ export const SESSION_COOKIE_NAME = 'nyayaconnect_session';
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 function getSecret() {
-  return (
-    process.env.AUTH_SECRET ||
-    process.env.SECRET_KEY ||
-    'nyayaconnect_session_dev_secret_replace_in_prod_2026'
-  );
+  const secret = process.env.AUTH_SECRET || process.env.SECRET_KEY;
+  if (secret) return secret;
+  // Never sign real sessions with a publicly known key.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('AUTH_SECRET environment variable must be set in production.');
+  }
+  return 'nyayaconnect_session_dev_secret_replace_in_prod_2026';
 }
 
 /**
