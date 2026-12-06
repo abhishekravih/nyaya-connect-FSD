@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getDb } from '../../../../lib/mongodb';
+import { localStore } from '../../../../lib/localStore';
 import {
   hashPassword,
   signSessionToken,
@@ -39,18 +40,6 @@ export async function POST(request) {
       );
     }
 
-    const db = await getDb();
-    const usersCol = db.collection('users');
-    await usersCol.createIndex({ email: 1 }, { unique: true });
-
-    const existing = await usersCol.findOne({ email });
-    if (existing) {
-      return NextResponse.json(
-        { detail: 'An account with this email already exists. Please sign in.' },
-        { status: 409 }
-      );
-    }
-
     const now = new Date().toISOString();
     const userDoc = {
       user_id: crypto.randomUUID(),
@@ -62,10 +51,7 @@ export async function POST(request) {
       created_at: now,
       last_login_at: now,
     };
-
-    await usersCol.insertOne(userDoc);
-
-    await db.collection('activities').insertOne({
+    const actDoc = {
       activity_id: crypto.randomUUID(),
       user_id: userDoc.user_id,
       email: userDoc.email,
@@ -73,7 +59,33 @@ export async function POST(request) {
       details: `Created ${role.toLowerCase()} account for ${fullName}`,
       metadata: { role },
       created_at: now,
-    });
+    };
+
+    if (!process.env.MONGODB_URI) {
+      if (localStore.findUserByEmail(email)) {
+        return NextResponse.json(
+          { detail: 'An account with this email already exists. Please sign in.' },
+          { status: 409 }
+        );
+      }
+      localStore.insertUser(userDoc);
+      localStore.insertActivity(actDoc);
+    } else {
+      const db = await getDb();
+      const usersCol = db.collection('users');
+      await usersCol.createIndex({ email: 1 }, { unique: true });
+
+      const existing = await usersCol.findOne({ email });
+      if (existing) {
+        return NextResponse.json(
+          { detail: 'An account with this email already exists. Please sign in.' },
+          { status: 409 }
+        );
+      }
+
+      await usersCol.insertOne(userDoc);
+      await db.collection('activities').insertOne(actDoc);
+    }
 
     const publicUser = sanitizePublicUser(userDoc);
     const token = signSessionToken(publicUser);

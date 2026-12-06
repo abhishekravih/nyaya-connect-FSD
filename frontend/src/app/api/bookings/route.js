@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getDb } from '../../../lib/mongodb';
+import { localStore } from '../../../lib/localStore';
 import { getSessionUser } from '../../../lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -10,6 +11,10 @@ export async function GET() {
     const session = getSessionUser();
     if (!session) {
       return NextResponse.json([]);
+    }
+
+    if (!process.env.MONGODB_URI) {
+      return NextResponse.json(localStore.listBookings(session.user_id));
     }
 
     const db = await getDb();
@@ -30,6 +35,10 @@ export async function POST(request) {
   try {
     const session = getSessionUser();
     const body = await request.json();
+    if (!process.env.MONGODB_URI) {
+      return NextResponse.json(localStore.listBookings(session.user_id));
+    }
+
     const db = await getDb();
 
     const bookingId = body.booking_id || Date.now();
@@ -63,6 +72,28 @@ export async function POST(request) {
       ],
       created_at: body.created_at || now,
     };
+
+    if (!process.env.MONGODB_URI) {
+      localStore.insertBooking({ ...record });
+      if (session) {
+        localStore.insertActivity({
+          activity_id: crypto.randomUUID(),
+          user_id: session.user_id,
+          email: session.email,
+          action: 'BOOKING_CREATED',
+          details: `Booked ${record.lawyer_name} (${record.category} Law · ₹${totalFee.toLocaleString('en-IN')})`,
+          metadata: {
+            booking_id: bookingId,
+            lawyer_id: record.lawyer_id,
+            lawyer_name: record.lawyer_name,
+            category: record.category,
+            total_fee: totalFee,
+          },
+          created_at: now,
+        });
+      }
+      return NextResponse.json(record, { status: 201 });
+    }
 
     await db.collection('bookings').insertOne({ ...record });
 

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getDb } from '../../../../../../lib/mongodb';
+import { localStore } from '../../../../../../lib/localStore';
 import { getSessionUser } from '../../../../../../lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,37 @@ export async function PATCH(request, { params }) {
     const { id, stage } = params;
     const body = await request.json();
     const status = String(body.status || 'Completed');
+
+    if (!process.env.MONGODB_URI) {
+      const res = localStore.updateBookingMilestone(id, session?.user_id, stage, status);
+      if (res.error === 'not_found') {
+        return NextResponse.json({ detail: 'Booking not found' }, { status: 404 });
+      }
+      if (res.error === 'invalid_stage') {
+        return NextResponse.json({ detail: 'Invalid milestone stage' }, { status: 400 });
+      }
+      if (session) {
+        localStore.insertActivity({
+          activity_id: crypto.randomUUID(),
+          user_id: session.user_id,
+          email: session.email,
+          action: 'MILESTONE_UPDATED',
+          details: `Marked "${res.booking.milestones[res.targetIdx].name}" as ${status} for ${res.booking.lawyer_name}`,
+          metadata: {
+            booking_id: res.booking.booking_id,
+            milestone_index: res.targetIdx,
+            milestone_name: res.booking.milestones[res.targetIdx].name,
+            status,
+          },
+          created_at: new Date().toISOString(),
+        });
+      }
+      return NextResponse.json({
+        booking_id: res.booking.booking_id,
+        milestones: res.booking.milestones,
+        status: res.booking.status,
+      });
+    }
 
     const db = await getDb();
     const numericId = Number(id);

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getDb } from '../../../lib/mongodb';
+import { localStore } from '../../../lib/localStore';
 import { getSessionUser } from '../../../lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -9,6 +10,10 @@ export async function GET() {
   const session = getSessionUser();
   if (!session) {
     return NextResponse.json({ detail: 'Authentication required' }, { status: 401 });
+  }
+
+  if (!process.env.MONGODB_URI) {
+    return NextResponse.json({ activities: localStore.listActivities(session.user_id) });
   }
 
   try {
@@ -35,13 +40,16 @@ export async function POST(request) {
     return NextResponse.json({ recorded: false, reason: 'unauthenticated' });
   }
 
+  if (!process.env.MONGODB_URI) {
+    return NextResponse.json({ activities: localStore.listActivities(session.user_id) });
+  }
+
   try {
     const body = await request.json();
     const action = String(body.action || 'ACTIVITY').trim().slice(0, 64);
     const details = String(body.details || '').trim().slice(0, 500);
     const metadata = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
 
-    const db = await getDb();
     const doc = {
       activity_id: crypto.randomUUID(),
       user_id: session.user_id,
@@ -52,6 +60,12 @@ export async function POST(request) {
       created_at: new Date().toISOString(),
     };
 
+    if (!process.env.MONGODB_URI) {
+      localStore.insertActivity(doc);
+      return NextResponse.json({ recorded: true, activity: doc }, { status: 201 });
+    }
+
+    const db = await getDb();
     await db.collection('activities').insertOne(doc);
     return NextResponse.json({ recorded: true, activity: doc }, { status: 201 });
   } catch (err) {

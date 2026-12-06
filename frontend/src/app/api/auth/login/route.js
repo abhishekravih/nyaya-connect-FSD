@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getDb } from '../../../../lib/mongodb';
+import { localStore } from '../../../../lib/localStore';
 import {
   verifyPassword,
   signSessionToken,
@@ -24,29 +25,50 @@ export async function POST(request) {
       );
     }
 
-    const db = await getDb();
-    const usersCol = db.collection('users');
-    const userDoc = await usersCol.findOne({ email });
-
-    if (!userDoc || !verifyPassword(password, userDoc.password_hash)) {
-      return NextResponse.json(
-        { detail: 'Incorrect email or password.' },
-        { status: 401 }
-      );
-    }
-
     const now = new Date().toISOString();
-    await usersCol.updateOne({ user_id: userDoc.user_id }, { $set: { last_login_at: now } });
+    let userDoc;
+    if (!process.env.MONGODB_URI) {
+      userDoc = localStore.findUserByEmail(email);
+      if (!userDoc || !verifyPassword(password, userDoc.password_hash)) {
+        return NextResponse.json(
+          { detail: 'Incorrect email or password.' },
+          { status: 401 }
+        );
+      }
+      localStore.updateUserLastLogin(userDoc.user_id, now);
+      localStore.insertActivity({
+        activity_id: crypto.randomUUID(),
+        user_id: userDoc.user_id,
+        email: userDoc.email,
+        action: 'LOGIN',
+        details: 'Signed in to NyayaConnect',
+        metadata: {},
+        created_at: now,
+      });
+    } else {
+      const db = await getDb();
+      const usersCol = db.collection('users');
+      userDoc = await usersCol.findOne({ email });
 
-    await db.collection('activities').insertOne({
-      activity_id: crypto.randomUUID(),
-      user_id: userDoc.user_id,
-      email: userDoc.email,
-      action: 'LOGIN',
-      details: 'Signed in to NyayaConnect',
-      metadata: {},
-      created_at: now,
-    });
+      if (!userDoc || !verifyPassword(password, userDoc.password_hash)) {
+        return NextResponse.json(
+          { detail: 'Incorrect email or password.' },
+          { status: 401 }
+        );
+      }
+
+      await usersCol.updateOne({ user_id: userDoc.user_id }, { $set: { last_login_at: now } });
+
+      await db.collection('activities').insertOne({
+        activity_id: crypto.randomUUID(),
+        user_id: userDoc.user_id,
+        email: userDoc.email,
+        action: 'LOGIN',
+        details: 'Signed in to NyayaConnect',
+        metadata: {},
+        created_at: now,
+      });
+    }
 
     const publicUser = sanitizePublicUser(userDoc);
     const token = signSessionToken(publicUser);

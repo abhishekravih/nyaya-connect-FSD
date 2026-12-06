@@ -45,6 +45,7 @@ venv.bak/
 *.sqlite3
 *.db-wal
 *.db-shm
+.nyayaconnect-local.json
 chroma_db/
 !rag_service/chroma_db/.gitkeep
 
