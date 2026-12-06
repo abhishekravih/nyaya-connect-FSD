@@ -1,19 +1,28 @@
 'use client';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { Scale, Menu, X } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Scale, Menu, X, LogIn, LogOut, User } from 'lucide-react';
 import { useState } from 'react';
 import { isDemoMarketplace, isRagConfigured } from '../services/apiClient';
+import { useAuth } from '../context/AuthContext';
 
 export default function Navbar() {
   const path = usePathname();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const { user, loading, logout } = useAuth();
   const links = [
     ['Home', '/'],
     ['Ask AI', '/chat'],
     ['Lawyers', '/marketplace'],
     ['My Cases', '/dashboard'],
   ];
+
+  async function handleLogout() {
+    await logout();
+    setOpen(false);
+    router.push('/');
+  }
 
   return (
     <header className="fixed inset-x-0 top-0 z-50 border-b border-white/[.07] bg-background/75 backdrop-blur-xl">
@@ -47,12 +56,43 @@ export default function Navbar() {
             </Link>
           ))}
         </div>
-        <Link
-          href="/marketplace"
-          className="hidden rounded-full bg-orange px-5 py-2.5 text-sm font-semibold text-background transition hover:bg-orange-hover sm:inline-flex"
-        >
-          Find a Lawyer
-        </Link>
+        <div className="hidden items-center gap-3 sm:flex">
+          {!loading &&
+            (user ? (
+              <>
+                <Link
+                  href="/dashboard"
+                  className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-peach hover:border-orange/40"
+                >
+                  <User size={14} />
+                  {user.full_name.split(' ')[0]}
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  aria-label="Sign out"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-2 text-xs text-text-muted transition hover:border-orange/40 hover:text-text-primary"
+                >
+                  <LogOut size={14} />
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border px-4 py-2 text-sm text-text-primary transition hover:border-orange/50"
+              >
+                <LogIn size={15} />
+                Sign In
+              </Link>
+            ))}
+          <Link
+            href="/marketplace"
+            className="rounded-full bg-orange px-5 py-2.5 text-sm font-semibold text-background transition hover:bg-orange-hover"
+          >
+            Find a Lawyer
+          </Link>
+        </div>
         <button
           type="button"
           onClick={() => setOpen(!open)}
@@ -74,6 +114,30 @@ export default function Navbar() {
               {name}
             </Link>
           ))}
+          <div className="mt-2 border-t border-border pt-3">
+            {user ? (
+              <div className="flex items-center justify-between py-2">
+                <span className="text-sm font-medium text-peach">{user.full_name}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-text-muted"
+                >
+                  <LogOut size={14} />
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <Link
+                href="/login"
+                onClick={() => setOpen(false)}
+                className="inline-flex items-center gap-2 py-2 text-sm font-semibold text-peach"
+              >
+                <LogIn size={15} />
+                Sign In / Create Account
+              </Link>
+            )}
+          </div>
         </div>
       )}
     </header>

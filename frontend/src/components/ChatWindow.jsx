@@ -25,6 +25,7 @@ import {
   submitVoiceQuery,
 } from '../services/apiClient';
 import { useBooking } from '../context/BookingContext';
+import { useAuth } from '../context/AuthContext';
 import CitationAccordion from './CitationAccordion';
 import VoiceRecorderBar from './VoiceRecorderBar';
 
@@ -77,6 +78,7 @@ export default function ChatWindow() {
 
   const abortRef = useRef(null);
   const { setChatSummary } = useBooking();
+  const { logActivity } = useAuth();
 
   useEffect(() => {
     try {
@@ -228,6 +230,10 @@ export default function ChatWindow() {
       );
       if (!answer.prompt_injection_detected) {
         setChatSummary(`${query}\n\n${answer.answer_text}`);
+        logActivity('ASK_AI_TEXT', `Asked AI (${msgLang}): "${query.slice(0, 120)}"`, {
+          language: msgLang,
+          category: answer.recommended_category || null,
+        });
       }
     } catch (e) {
       if (e?.name === 'AbortError') return;
@@ -290,6 +296,10 @@ export default function ChatWindow() {
       ]);
       if (!result.rag_response.prompt_injection_detected) {
         setChatSummary(`${transcript}\n\n${result.rag_response.answer_text}`);
+        logActivity('ASK_AI_VOICE', `Voice query (${perMessageLang}): "${transcript.slice(0, 120)}"`, {
+          language: perMessageLang,
+          category: result.rag_response.recommended_category || null,
+        });
       }
     } catch (e) {
       if (e?.name === 'AbortError') return;
