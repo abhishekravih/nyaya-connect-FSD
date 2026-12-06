@@ -1,10 +1,25 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '../../../../lib/mongodb';
 import { serializeLawyer } from '../../../../lib/lawyerSerializer';
+import mockLawyers from '../../../../mocks/lawyers.json';
 
 export const dynamic = 'force-dynamic';
 
+function findMock(id) {
+  const found = mockLawyers.find(
+    (l) => String(l.lawyer_id) === String(id) || l.bar_council_id === id
+  );
+  return found ? serializeLawyer(found) : null;
+}
+
 export async function GET(_request, { params }) {
+  if (!process.env.MONGODB_URI) {
+    const mock = findMock(params.id);
+    return mock
+      ? NextResponse.json(mock)
+      : NextResponse.json({ detail: `Lawyer ${params.id} not found` }, { status: 404 });
+  }
+
   try {
     const db = await getDb();
     const numericId = Number(params.id);
@@ -19,6 +34,9 @@ export async function GET(_request, { params }) {
     return NextResponse.json(serializeLawyer(doc));
   } catch (err) {
     console.error('GET /api/lawyers/[id] error:', err);
-    return NextResponse.json({ detail: 'Failed to fetch lawyer.' }, { status: 500 });
+    const mock = findMock(params.id);
+    return mock
+      ? NextResponse.json(mock)
+      : NextResponse.json({ detail: 'Failed to fetch lawyer.' }, { status: 500 });
   }
 }
